@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Pooled STATIC scroll container. The DF backend binds one of these by GetChildChecked
+     (NEVER cloned — a cloned container's native scrollbar won't drag/wheel) and overrides
+     its pos+size per window. scrollBar is required for scrolling; ours is invisible
+     (DFScrollBar). Bump the backend SCROLL_POOL + add a sibling here for more concurrent lists. -->
+<WidgetScrollableContainer>
+	<Name>DFScrollStatic2</Name>
+	<Priority>50</Priority>
+	<clipContent>true</clipContent>
+	<scrollBar href="DFScrollBar.(WidgetGlideScrollBar).xdb" />
+	<elementsInterval>1</elementsInterval>
+	<widgetsArrangement>WIDGETS_ARRANGEMENT_T2B</widgetsArrangement>
+	<Placement>
+		<X><Align>WIDGET_ALIGN_LOW</Align><Pos>0</Pos><Size>280</Size></X>
+		<Y><Align>WIDGET_ALIGN_LOW</Align><Pos>0</Pos><Size>200</Size></Y>
+	</Placement>
+	<Visible>false</Visible>
+</WidgetScrollableContainer>

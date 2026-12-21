@@ -1,0 +1,12 @@
+# NOTE: Widgets/DF/*.txt (UTF-16LE widget formats) are COMMITTED, not ignored:
+# they must ship in the addon archive so the deploy never depends on a client-side
+# generation step. Regenerate with scripts/gen-formats.sh after editing, then commit.
+
+# clean deployable staged by build.sh
+build/
+
+# transient
+*.tmp
+/tests/emu/reports/
+
+/dist/

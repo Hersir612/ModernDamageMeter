@@ -1,0 +1,5 @@
+# The widget format files are UTF-16LE-with-BOM. Mark them binary so git never
+# applies text/eol normalization (CRLF on Windows checkout would corrupt them) and
+# the addon archive ships them byte-for-byte.
+Widgets/DF/*.txt binary
+Widgets/Launcher/*.txt binary

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- frameType "button" template, used both as a captioned button and as a transparent
+     click overlay (no caption). Pickability comes from the StateNormal/StatePushed LayerMain
+     (DFClearTex, a real transparent texture-layer) — NOT EmptyScalingLayer + SetBackgroundColor,
+     which renders colour but isn't clickable (mirrors AceGUIClearBtn). Priority 20 keeps an
+     overlay above the bar/labels. Reaction df_click / df_hover MUST match Backend:RegisterReactions. -->
+<WidgetButton>
+	<Name>DFButton</Name>
+	<Priority>20</Priority>
+	<Children>
+		<Item href="DFCaption.(WidgetTextView).xdb" />
+	</Children>
+	<Placement>
+		<QuantumScale>false</QuantumScale>
+		<X><Align>WIDGET_ALIGN_LOW</Align><Pos>0</Pos><HighPos>0</HighPos><Size>120</Size></X>
+		<Y><Align>WIDGET_ALIGN_LOW</Align><Pos>0</Pos><HighPos>0</HighPos><Size>26</Size></Y>
+	</Placement>
+	<Visible>false</Visible>
+	<Enabled>true</Enabled>
+	<TransparentInput>false</TransparentInput>
+	<PickChildrenOnly>false</PickChildrenOnly>
+	<IgnoreDblClick>true</IgnoreDblClick>
+	<Variants>
+		<Item>
+			<Reaction>df_click</Reaction>
+			<ReactionRightClick>df_rclick</ReactionRightClick>
+			<ReactionOnUp>true</ReactionOnUp>
+			<StateNormal>
+				<LayerMain href="DFClearTex.(WidgetLayerSimpleTexture).xdb" />
+			</StateNormal>
+			<StatePushed>
+				<LayerMain href="DFClearTex.(WidgetLayerSimpleTexture).xdb" />
+			</StatePushed>
+		</Item>
+	</Variants>
+	<reactionOnPointing>df_hover</reactionOnPointing>
+</WidgetButton>

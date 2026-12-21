@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- frameType "picture" template: a small icon panel whose BackLayer is a white SimpleTexture.
+     The backend clones it (GetChildChecked + GetWidgetDesc) and the consumer calls
+     SetTexture(tex) -> WidgetPanel:SetBackgroundTexture(tex) to show a spell/buff icon
+     (spellLib.GetIcon / GetBuffTooltipInfo().texture). TransparentInput so it never steals the
+     row's click overlay; hidden by default (the backend shows the clone). The proven
+     UniverseMeter/MSBT recipe: icon = a WidgetPanel with a texture BackLayer. -->
+<WidgetPanel>
+	<Name>DFIcon</Name>
+	<Priority>6</Priority>
+	<BackLayer href="DFIconTex.(WidgetLayerSimpleTexture).xdb" />
+	<Placement>
+		<QuantumScale>false</QuantumScale>
+		<X><Align>WIDGET_ALIGN_LOW</Align><Pos>0</Pos><HighPos>0</HighPos><Size>16</Size></X>
+		<Y><Align>WIDGET_ALIGN_LOW</Align><Pos>0</Pos><HighPos>0</HighPos><Size>16</Size></Y>
+	</Placement>
+	<Visible>false</Visible>
+	<Enabled>true</Enabled>
+	<TransparentInput>true</TransparentInput>
+	<PickChildrenOnly>false</PickChildrenOnly>
+</WidgetPanel>

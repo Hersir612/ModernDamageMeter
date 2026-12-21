@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<WidgetForm>
+	<Name>MainForm</Name>
+	<Priority>100</Priority>
+	<Children>
+		<Item href="DF/DFHost.(WidgetPanel).xdb" />
+		<Item href="Launcher/Launcher.(WidgetButton).xdb" />
+	</Children>
+	<TransparentInput>false</TransparentInput>
+	<PickChildrenOnly>true</PickChildrenOnly>
+	<Visible>true</Visible>
+	<Placement>
+		<X><Align>WIDGET_ALIGN_BOTH</Align><Pos>0</Pos><HighPos>0</HighPos><Size>0</Size></X>
+		<Y><Align>WIDGET_ALIGN_BOTH</Align><Pos>0</Pos><HighPos>0</HighPos><Size>0</Size></Y>
+	</Placement>
+</WidgetForm>

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Class-icon texture group (the 11 Allods classes + Unknown), from OLDodin's Universe addon.
+     Registered as the "classicons" group in AddonDesc; resolved in Init.lua via
+     common.GetAddonRelatedTextureGroup("classicons"):GetTexture("<Class>Icon"). The item names
+     are TitleCase + "Icon"; unit.GetClass(id).className is UPPERCASE, mapped in classIconOf. -->
+<UIRelatedTextures>
+	<Items>
+		<Item><name>WarriorIcon</name><textureItem href="Class/Warrior.(UISingleTexture).xdb" /></Item>
+		<Item><name>PaladinIcon</name><textureItem href="Class/Paladin.(UISingleTexture).xdb" /></Item>
+		<Item><name>MageIcon</name><textureItem href="Class/Mage.(UISingleTexture).xdb" /></Item>
+		<Item><name>DruidIcon</name><textureItem href="Class/Druid.(UISingleTexture).xdb" /></Item>
+		<Item><name>PriestIcon</name><textureItem href="Class/Priest.(UISingleTexture).xdb" /></Item>
+		<Item><name>BardIcon</name><textureItem href="Class/Bard.(UISingleTexture).xdb" /></Item>
+		<Item><name>EngineerIcon</name><textureItem href="Class/Engineer.(UISingleTexture).xdb" /></Item>
+		<Item><name>StalkerIcon</name><textureItem href="Class/Stalker.(UISingleTexture).xdb" /></Item>
+		<Item><name>PsionicIcon</name><textureItem href="Class/Psionic.(UISingleTexture).xdb" /></Item>
+		<Item><name>NecromancerIcon</name><textureItem href="Class/Necromancer.(UISingleTexture).xdb" /></Item>
+		<Item><name>WarlockIcon</name><textureItem href="Class/Warlock.(UISingleTexture).xdb" /></Item>
+		<Item><name>UnknownIcon</name><textureItem href="Class/Unknown.(UISingleTexture).xdb" /></Item>
+	</Items>
+</UIRelatedTextures>

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Host panel: one hidden template child per backend frameType (TEMPLATES table).
+     The backend snapshots each via GetChildChecked + GetWidgetDesc and clones it.
+     PickChildrenOnly=true + full-bleed so it routes input to children without
+     trapping the game (the UniverseMeter/AceGUI host pattern). -->
+<WidgetPanel>
+	<Name>DFHost</Name>
+	<Priority>9000</Priority>
+	<Children>
+		<Item href="DFPanel.(WidgetPanel).xdb" />
+		<Item href="DFButton.(WidgetButton).xdb" />
+		<Item href="DFLabel.(WidgetTextView).xdb" />
+		<Item href="DFLabelRight.(WidgetTextView).xdb" />
+		<!-- frameType "picture": a WidgetPanel with a SimpleTexture BackLayer; cloned, then
+		     SetBackgroundTexture shows a spell/buff icon at runtime. -->
+		<Item href="DFIcon.(WidgetPanel).xdb" />
+		<!-- static scroll-container pool: the backend binds these by GetChildChecked (never
+		     cloned) so the native scrollbar drags/wheels; the scrollbar itself is invisible. -->
+		<Item href="DFScrollStatic1.(WidgetScrollableContainer).xdb" />
+		<Item href="DFScrollStatic2.(WidgetScrollableContainer).xdb" />
+		<Item href="DFScrollStatic3.(WidgetScrollableContainer).xdb" />
+		<Item href="DFScrollStatic4.(WidgetScrollableContainer).xdb" />
+	</Children>
+	<Placement>
+		<X><Align>WIDGET_ALIGN_BOTH</Align><Pos>0</Pos><HighPos>0</HighPos><Size>0</Size></X>
+		<Y><Align>WIDGET_ALIGN_BOTH</Align><Pos>0</Pos><HighPos>0</HighPos><Size>0</Size></Y>
+	</Placement>
+	<Visible>true</Visible>
+	<TransparentInput>false</TransparentInput>
+	<PickChildrenOnly>true</PickChildrenOnly>
+</WidgetPanel>

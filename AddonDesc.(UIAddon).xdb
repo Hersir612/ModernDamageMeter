@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<UIAddon>
+	<Name>ModernDamageMeter</Name>
+	<Author>Hersir</Author>
+	<Version>0.1.0-dev</Version>
+	<userAddonInfo>
+		<author>Hersir</author>
+		<version>0.1.0-dev</version>
+	</userAddonInfo>
+	<Desc>Details!-style damage/healing meter for Allods Online. Aggregates EVENT_UNIT_DAMAGE_RECEIVED and EVENT_UNIT_HEAL_RECEIVED in the ported Details! data model. /mdm</Desc>
+	<AutoStart>true</AutoStart>
+	<Form href="Widgets/MainForm.(WidgetForm).xdb" />
+	<!-- class-icon textures (the 11 classes + Unknown, from OLDodin's Universe); resolved by name
+	     via common.GetAddonRelatedTextureGroup("classicons"):GetTexture("<Class>Icon") -->
+	<texturesGroups>
+		<Item>
+			<groupName>classicons</groupName>
+			<textures href="Widgets/Textures/Textures.xdb#xpointer(/UIRelatedTextures)"/>
+		</Item>
+		<!-- window icons (Details' title-bar glyphs + ours in the same look, scripts/gen-icons.py);
+		     resolved via common.GetAddonRelatedTextureGroup("uiicons"):GetTexture("<Name>Icon") -->
+		<Item>
+			<groupName>uiicons</groupName>
+			<textures href="Widgets/Textures/Icons.xdb#xpointer(/UIRelatedTextures)"/>
+		</Item>
+	</texturesGroups>
+	<ScriptFileRefs>
+		<!-- vendored DetailsFramework-Allods (built by build.sh; fw.lua self-shims LibStub) -->
+		<Item href="Scripts/Libs/DetailsFramework-Allods/fw.lua" />
+		<Item href="Scripts/Libs/DetailsFramework-Allods/anchor.lua" />
+		<Item href="Scripts/Libs/DetailsFramework-Allods/mixins.lua" />
+		<Item href="Scripts/Libs/DetailsFramework-Allods/backend_allods.lua" />
+		<Item href="Scripts/Libs/DetailsFramework-Allods/scrollbox.lua" />
+		<Item href="Scripts/Libs/DetailsFramework-Allods/widgets.lua" />
+		<!-- utils + vendored drag&drop lib (window move + position persist) -->
+		<Item href="Scripts/Utils.lua" />
+		<Item href="Scripts/LibDnD.lua" />
+		<!-- localization: the L proxy, then per-language tables (rus.lua re-encoded to CP1251 at release) -->
+		<Item href="Scripts/Locales.lua" />
+		<Item href="Scripts/Locales/eng.lua" />
+		<Item href="Scripts/Locales/rus.lua" />
+		<!-- data model (ported Details! classes/) -->
+		<Item href="Scripts/classes/Core.lua" />
+		<Item href="Scripts/classes/class_spelldamage.lua" />
+		<Item href="Scripts/classes/class_spellhealing.lua" />
+		<Item href="Scripts/classes/container_spells.lua" />
+		<Item href="Scripts/classes/class_damage.lua" />
+		<Item href="Scripts/classes/class_heal.lua" />
+		<Item href="Scripts/classes/class_misc.lua" />
+		<Item href="Scripts/classes/container_actors.lua" />
+		<Item href="Scripts/classes/class_combat.lua" />
+		<Item href="Scripts/classes/merge.lua" />
+		<!-- data layer + window -->
+		<Item href="Scripts/core/engine_allods.lua" />
+		<Item href="Scripts/core/keys.lua" />
+		<Item href="Scripts/core/segments.lua" />
+		<Item href="Scripts/core/persist.lua" />
+		<Item href="Scripts/core/fightdetail.lua" />
+		<Item href="Scripts/core/pack.lua" />
+		<Item href="Scripts/core/parser.lua" />
+		<Item href="Scripts/window/window.lua" />
+		<Item href="Scripts/window/menu.lua" />
+		<Item href="Scripts/window/menus.lua" />
+		<Item href="Scripts/window/tipdata.lua" />
+		<Item href="Scripts/window/options.lua" />
+		<Item href="Scripts/window/breakdown.lua" />
+		<Item href="Scripts/window/alerts.lua" />
+		<Item href="Scripts/window/fights.lua" />
+		<!-- after the windows: it reads their formatters at call time, and L at load -->
+		<Item href="Scripts/core/report.lua" />
+		<!-- Esc-key owner (EscSequenceManager) — closes the click-opened breakdown -->
+		<Item href="Scripts/Esc.lua" />
+		<!-- Init's parts, in the order they lean on each other (Init.lua imports them at load) -->
+		<Item href="Scripts/core/resolvers.lua" />
+		<Item href="Scripts/core/perfstat.lua" />
+		<Item href="Scripts/core/savequeue.lua" />
+		<Item href="Scripts/core/deaths.lua" />
+		<Item href="Scripts/core/settings.lua" />
+		<Item href="Scripts/core/probes.lua" />
+		<Item href="Scripts/core/roster.lua" />
+		<Item href="Scripts/core/selection.lua" />
+		<Item href="Scripts/window/refresh.lua" />
+		<Item href="Scripts/window/drag.lua" />
+		<Item href="Scripts/window/popups.lua" />
+		<Item href="Scripts/core/actions.lua" />
+		<Item href="Scripts/core/commands.lua" />
+		<!-- entry point -->
+		<Item href="Scripts/Init.lua" />
+	</ScriptFileRefs>
+</UIAddon>

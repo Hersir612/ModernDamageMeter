@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- White (0xffffffff) simple-texture layer with NO initial textureItem: SetBackgroundTexture
+     populates it at runtime, so the icon shows at full colour. This is the proven UniverseMeter
+     iconTexture recipe (SpellImg's BackLayer) — a pre-set blank texture item instead SHOWS the
+     placeholder and never gets replaced. -->
+<WidgetLayerSimpleTexture>
+	<Color>0xffffffff</Color>
+	<Grayed>false</Grayed>
+	<BlendEffect>BLEND_EFFECT_ALPHABLND</BlendEffect>
+	<flatPlacement>false</flatPlacement>
+	<lazyLoad>false</lazyLoad>
+	<Scaling>true</Scaling>
+</WidgetLayerSimpleTexture>

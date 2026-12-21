@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- ElvUI button textures and caption format from AceGUI-Allods
+     (LibAce-Allods v2.2.2, GPLv3). Priority places it above its sibling DFHost. -->
+<WidgetButton>
+	<Name>MDMLauncher</Name>
+	<Priority>9001</Priority>
+	<Children>
+		<Item href="LauncherCaption.(WidgetTextView).xdb" />
+	</Children>
+	<Placement>
+		<QuantumScale>false</QuantumScale>
+		<X><Align>WIDGET_ALIGN_LOW</Align><Pos>4</Pos><Size>34</Size></X>
+		<Y><Align>WIDGET_ALIGN_LOW</Align><Pos>340</Pos><Size>24</Size></Y>
+	</Placement>
+	<Visible>false</Visible>
+	<Enabled>true</Enabled>
+	<TransparentInput>false</TransparentInput>
+	<PickChildrenOnly>false</PickChildrenOnly>
+	<IgnoreDblClick>true</IgnoreDblClick>
+	<Variants>
+		<Item>
+			<Reaction>mdm_toggle_meter</Reaction>
+			<ReactionOnUp>true</ReactionOnUp>
+			<StateNormal><LayerMain href="Textures/AceSkinButtonN.(WidgetLayerTiledTexture).xdb" /></StateNormal>
+			<StateHighlighted><LayerMain href="Textures/AceSkinButtonH.(WidgetLayerTiledTexture).xdb" /></StateHighlighted>
+			<StatePushed><LayerMain href="Textures/AceSkinButtonP.(WidgetLayerTiledTexture).xdb" /></StatePushed>
+		</Item>
+	</Variants>
+</WidgetButton>

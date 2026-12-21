@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- frameType "panel" template. A scaling BackLayer so SetBackgroundColor
+     (called by the backend) makes it visible + pickable. Hidden: the backend clones
+     it and shows the clone, never this prototype. -->
+<WidgetPanel>
+	<Name>DFPanel</Name>
+	<Priority>4</Priority>
+	<BackLayer href="DFPanelLayer.(WidgetLayerSimpleTexture).xdb" />
+	<Placement>
+		<QuantumScale>false</QuantumScale>
+		<X><Align>WIDGET_ALIGN_LOW</Align><Pos>0</Pos><HighPos>0</HighPos><Size>300</Size></X>
+		<Y><Align>WIDGET_ALIGN_LOW</Align><Pos>0</Pos><HighPos>0</HighPos><Size>100</Size></Y>
+	</Placement>
+	<Visible>false</Visible>
+	<Enabled>true</Enabled>
+	<TransparentInput>false</TransparentInput>
+	<PickChildrenOnly>false</PickChildrenOnly>
+</WidgetPanel>

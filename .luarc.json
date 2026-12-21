@@ -1,0 +1,31 @@
+{
+	"$schema": "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json",
+	"runtime.version": "LuaJIT",
+	"runtime.builtin": {
+		"bit32": "disable",
+		"coroutine": "disable",
+		"debug": "disable",
+		"ffi": "disable",
+		"io": "disable",
+		"jit.profile": "disable",
+		"jit.util": "disable",
+		"os": "disable",
+		"package": "disable",
+		"string.buffer": "disable",
+		"table.clear": "disable",
+		"table.new": "disable",
+		"utf8": "disable"
+	},
+	"workspace.library": ["tools/allods-lua/luals"],
+	"workspace.checkThirdParty": false,
+	"diagnostics.disable": [
+		"empty-block",
+		"lowercase-global",
+		"redefined-local",
+		"trailing-space",
+		"undefined-global",
+		"unused-function",
+		"unused-local",
+		"unused-vararg"
+	]
+}

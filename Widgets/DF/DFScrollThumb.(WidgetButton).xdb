@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Transparent thumb for the (invisible) scroll slider: a REAL but fully transparent LayerMain
+     (DFClearTex, Color 0x00000000) keeps it pickable/draggable while rendering nothing. No
+     reaction — the WidgetGlideSlider owns the drag. Mirrors AceGUIScrollThumb but invisible. -->
+<WidgetButton>
+	<Placement>
+		<X><Align>WIDGET_ALIGN_CENTER</Align><Size>14</Size></X>
+		<Y><Align>WIDGET_ALIGN_CENTER</Align><Size>30</Size></Y>
+	</Placement>
+	<IgnoreDblClick>true</IgnoreDblClick>
+	<Visible>true</Visible>
+	<Variants>
+		<Item>
+			<StateNormal>
+				<LayerMain href="DFClearTex.(WidgetLayerSimpleTexture).xdb" />
+			</StateNormal>
+			<StatePushed>
+				<LayerMain href="DFClearTex.(WidgetLayerSimpleTexture).xdb" />
+			</StatePushed>
+		</Item>
+	</Variants>
+</WidgetButton>

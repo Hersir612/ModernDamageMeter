@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Fully transparent but pickable layer for DFButton's click zone (mirrors AceGUI's
+     AceGUIClearTex). A button whose StateNormal/StatePushed LayerMain is a real texture
+     layer is clickable across its whole area; EmptyScalingLayer + runtime SetBackgroundColor
+     renders colour but is NOT pickable (Allods gotcha). Colour 0 => invisible. -->
+<WidgetLayerSimpleTexture>
+	<Color>0x00000000</Color>
+	<BlendEffect>BLEND_EFFECT_ALPHABLND</BlendEffect>
+</WidgetLayerSimpleTexture>

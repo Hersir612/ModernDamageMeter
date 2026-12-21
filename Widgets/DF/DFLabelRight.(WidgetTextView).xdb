@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- frameType "labelr" template: a right-aligned DFLabel. Identical to DFLabel except the
+     FormatFileRef points at DFValue.txt (alignx="right"), so the text hugs the right edge.
+     Used for the meter's value column (total / dps) — sized to the column, it always ends flush
+     right and never spills past the bar. -->
+<WidgetTextView>
+	<Name>DFLabelRight</Name>
+	<Priority>5</Priority>
+	<Placement>
+		<QuantumScale>false</QuantumScale>
+		<X><Align>WIDGET_ALIGN_LOW</Align><Pos>0</Pos><HighPos>0</HighPos><Size>200</Size></X>
+		<Y><Align>WIDGET_ALIGN_LOW</Align><Pos>0</Pos><HighPos>0</HighPos><Size>22</Size></Y>
+	</Placement>
+	<Visible>false</Visible>
+	<Enabled>true</Enabled>
+	<TransparentInput>true</TransparentInput>
+	<FormatFileRef href="DFValue.txt" />
+	<TextStyle>
+		<wrapText>false</wrapText>
+		<ellipsis>true</ellipsis>
+		<Align>ALIGNY_MIDDLE</Align>
+	</TextStyle>
+</WidgetTextView>

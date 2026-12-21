@@ -1,0 +1,78 @@
+name: ModernDamageMeter
+on:
+  push:
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install pinned tools
+        working-directory: ${{ runner.temp }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y luajit lua5.4 liblua5.4-dev luarocks jq
+          curl -fsSL --retry 3 https://luarocks.org/luacheck-1.2.0-1.src.rock -o luacheck-1.2.0-1.src.rock
+          curl -fsSL --retry 3 https://github.com/LuaLS/lua-language-server/releases/download/3.19.4/lua-language-server-3.19.4-linux-x64.tar.gz -o server.tgz
+          curl -fsSL --retry 3 https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o leaks.tgz
+          sha256sum -c <<'HASHES'
+          b1428283951e2a5f5f4011a0f57ce819af394421be631c910aa76c97ebad624f  luacheck-1.2.0-1.src.rock
+          a43117ea088ff99c5b312e57c2d491d5fe4d31c9014550778d95aee1e356a558  server.tgz
+          551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  leaks.tgz
+          HASHES
+          sudo luarocks --lua-version=5.4 install luacheck-1.2.0-1.src.rock
+          mkdir server
+          tar -xzf server.tgz -C server
+          tar -xzf leaks.tgz gitleaks
+          echo "$PWD/server/bin" >> "$GITHUB_PATH"
+          echo "$PWD" >> "$GITHUB_PATH"
+      - name: Scan source
+        run: gitleaks dir . --redact --ignore-gitleaks-allow --no-banner
+      - name: Syntax, lint and regression tests
+        run: |
+          bash scripts/check.sh
+          bash scripts/lint.sh
+          bash scripts/test.sh
+      - name: Package and scan both encodings
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          python3 scripts/package.py "$GITHUB_REF_NAME"
+          cmp release/SHA256SUMS dist/SHA256SUMS
+          cp release/notes.md dist/
+          gitleaks dir dist --max-archive-depth 1 --redact --ignore-gitleaks-allow --no-banner
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+          retention-days: 2
+
+  publish:
+    needs: checks
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum --check SHA256SUMS
+          version="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "ModernDamageMeter $version" --notes-file notes.md \
+            "ModernDamageMeter-$version.zip" "ModernDamageMeter-$version-utf8.zip" "ModernDamageMeter.pak"

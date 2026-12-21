@@ -1,0 +1,57 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Allods-Open-Addons/registry/main/schemas/1.0.0/addon-manifest.schema.json",
+  "schema": {
+    "version": "1.0.0"
+  },
+  "name": "ModernDamageMeter",
+  "status": "stable",
+  "authors": [
+    {
+      "name": "Hersir",
+      "github": "Hersir612"
+    }
+  ],
+  "license": {
+    "id": "GPL-3.0-or-later",
+    "file": "LICENSE"
+  },
+  "description": {
+    "short": {
+      "ru": "Урон и исцеление группы и рейда, история боёв, разбор умений и причин гибели.",
+      "eng": "Track party and raid damage and healing, review fights, and inspect abilities and deaths."
+    },
+    "full": {
+      "ru": "docs/usage.md",
+      "eng": "docs/usage.en.md"
+    }
+  },
+  "tags": [
+    {
+      "ru": "урон",
+      "eng": "damage"
+    },
+    {
+      "ru": "исцеление",
+      "eng": "healing"
+    },
+    {
+      "ru": "рейд",
+      "eng": "raid"
+    }
+  ],
+  "assets": {
+    "images": {
+      "main": "docs/screenshot-aouieditor.png"
+    },
+    "docs": {
+      "readme": "README.md"
+    }
+  },
+  "changelog": {
+    "ru": "CHANGELOG.md"
+  },
+  "release": {
+    "asset": "ModernDamageMeter.pak"
+  },
+  "configs": []
+}

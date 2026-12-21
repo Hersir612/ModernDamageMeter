@@ -1,0 +1,10 @@
+# Which lint profile a path is under (tools/allods-lua/lint.sh).
+
+# LibDnD (SLA/oldodin), third-party with local fixes (docs/lua-exceptions.md#2).
+exclude Scripts/LibDnD.lua
+
+tests tests/
+
+# Pinned dependency checked in its own project.
+exclude Scripts/Libs/DetailsFramework-Allods/
+exclude tests/mock/df_widget_mock.lua
