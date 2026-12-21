@@ -2,21 +2,21 @@
 -- ModernDamageMeter :: Scripts/core/resolvers.lua — what the addon asks the engine about units,
 -- spells and buffs: names, classes, death and combat state, spell names / tooltips / icons, buff
 -- data, unit quality, health, the wall clock. Every one of them is guarded the way the live client
--- needs (a stale or despawned id C-errors past pcall, so IsExist goes first), and the answers that
+-- needs (a stale or despawned id logs a client error, so IsExist goes first), and the answers that
 -- cannot change are cached here for the session. Init hands them to the parser and the windows.
 
 local MDM = _G.MDM
 
 local function nameOf(id)
 	-- object.GetName on a despawned/out-of-range object logs "interactive object not found"
-	-- and bumps ErrorStatistics::errorCounter (pcall can't suppress the C-side error) — once
+	-- and bumps ErrorStatistics::errorCounter — once
 	-- per damage event for every transient mob target, which is what spammed the log. IsExist
 	-- is the non-throwing gate: only call GetName for objects the engine still tracks.
 	-- nil when the engine cannot name it now (out of range, not loaded yet): the caller picks its
 	-- stand-in, and the parser's name cache never keeps one (it used to keep "unit:<id>" for the
 	-- whole fight, the real name arriving a second later notwithstanding)
-	if (id == nil or not safeCall(object.IsExist, id)) then return nil end
-	local ws = safeCall(object.GetName, id)
+	if (id == nil or not object.IsExist(id)) then return nil end
+	local ws = object.GetName(id)
 	local s = ws and FromWS(ws) or nil
 	if (s and s ~= "") then return s end
 	return nil
@@ -25,13 +25,11 @@ end
 -- unit class name (e.g. "WARRIOR") for bar colours. The parser only asks for roster ids,
 -- but a roster member can still leave range/despawn — guard with the UniverseMeter
 -- IsExistPlayer chain (IsExist -> IsUnit -> IsPlayer) before unit.GetClass: on anything
--- else GetClass C-errors past pcall and bumps the handler error counter.
+-- else GetClass logs a client error and bumps the handler error counter.
 local function classOf(id)
-	if (id == nil or not safeCall(object.IsExist, id)) then return nil end
-	-- см. docs/lua-exceptions.md#4
-	---@diagnostic disable-next-line: deprecated
-	if (not safeCall(object.IsUnit, id) or not safeCall(unit.IsPlayer, id)) then return nil end
-	local c = safeCall(unit.GetClass, id)
+	if (id == nil or not object.IsExist(id)) then return nil end
+	if (not object.IsUnit(id) or not object.IsPlayer(id)) then return nil end
+	local c = unit.GetClass(id)
 	return (type(c) == "table") and c.className or nil
 end
 
@@ -44,15 +42,15 @@ end
 -- calls object.IsDead on OTHER players, never on the avatar.
 -- For other roster members object.IsDead works (UM uses it for other players); guard with
 -- object.IsExist first — object.IsDead on a stale objectId (a member who left range / despawned)
--- logs "LuaObjectIsDead ... not found". pcall/safeCall does NOT suppress that C-side line, so it
--- spams (1632 lines + trips the EVENT_SECOND_TIMER error counter in one raid). A unit that does not
+-- logs "LuaObjectIsDead ... not found". Repeated calls caused
+-- 1632 lines and tripped the EVENT_SECOND_TIMER error counter in one raid. A unit that does not
 -- exist here is UNKNOWN, not alive: read as alive, a member who died out of range came back as a
 -- second death, and one who got up out of range stayed dead.
 local function deadOf(id)
 	if (id == nil) then return nil end
-	if (id == MDM._avatarId) then return safeCall(avatar.IsAlive) == false end
-	if (not safeCall(object.IsExist, id)) then return nil end
-	return safeCall(object.IsDead, id) and true or false
+	if (id == MDM._avatarId) then return avatar.IsAlive() == false end
+	if (not object.IsExist(id)) then return nil end
+	return object.IsDead(id) and true or false
 end
 
 -- is a unit currently in combat? The parser polls this (avatar + roster + pets) to decide whether
@@ -60,7 +58,7 @@ end
 -- object.IsInCombat DIRECTLY. NON-avatar ids MUST be gated behind the non-throwing object.IsExist:
 -- a stale objectId (a despawned pet/totem still in petOwners, a member gone out of range) makes
 -- object.IsInCombat C-log "LuaObjectIsInCombat ... not an InteractiveObject" on every damage/heal
--- event. pcall/safeCall does NOT suppress that C-side line, so it spammed the log and cranked the
+-- event. Repeated calls flooded the log and increased the
 -- EVENT_UNIT_DAMAGE_RECEIVED / EVENT_HEALING_RECEIVED handlers' error counter toward the 100-error
 -- auto-disable (mods.txt: out-of-combat healer top-offs while pets had despawned). Same class as
 -- deadOf() above and object.GetName. The avatar stays UNGATED: it's the primary short-circuit and
@@ -68,28 +66,27 @@ end
 -- never start -> no damage rows.
 local function inCombatOf(id)
 	if (id == nil) then return false end
-	if (id == MDM._avatarId) then return safeCall(object.IsInCombat, id) and true or false end
-	if (not safeCall(object.IsExist, id)) then return false end
-	return safeCall(object.IsInCombat, id) and true or false
+	if (id == MDM._avatarId) then return object.IsInCombat(id) and true or false end
+	if (not object.IsExist(id)) then return false end
+	return object.IsInCombat(id) and true or false
 end
 local function nowStamp()
-	local t = safeCall(common.GetLocalDateTime)
+	local t = common.GetLocalDateTime and common.GetLocalDateTime()
 	if (type(t) ~= "table") then return "?" end
 	return string.format("%02d.%02d %02d:%02d", t.d or 0, t.m or 0, t.h or 0, t.min or 0)
 end
 
 -- The engine's info table for a resource id, chosen by its apitype: the one dispatch the name,
 -- the tooltip and the icon of a spell go through. It is what keeps a BuffId away from
--- spellLib.GetDescription — that C-errors ("unexpected type [BuffId]") on EVERY call (pcall can't
--- suppress the engine's log), which spammed thousands of lines while the breakdown was open.
+-- spellLib.GetDescription — that C-errors ("unexpected type [BuffId]") on every call.
 -- Returns the apitype and the table (nil when the id is none of the four or nothing answers).
 local function resourceInfo(id)
 	local info
 	local t = (type(apitype) == "function") and apitype(id) or nil
-	if (t == "SpellId") then info = safeCall(spellLib.GetDescription, id)
-	elseif (t == "BuffId") then info = safeCall(object.GetBuffTooltipInfo, id)
-	elseif (t == "AbilityId") then info = safeCall(avatar.GetAbilityInfo, id)
-	elseif (t == "MapModifierId") then info = safeCall(cartographer.GetMapModifierInfo, id)
+	if (t == "SpellId") then info = spellLib.GetDescription(id)
+	elseif (t == "BuffId") then info = object.GetBuffTooltipInfo(id)
+	elseif (t == "AbilityId") then info = avatar.GetAbilityInfo(id)
+	elseif (t == "MapModifierId") then info = cartographer.GetMapModifierInfo(id)
 	end
 	return t, info
 end
@@ -101,7 +98,7 @@ end
 local function descText(v)
 	if (v == nil) then return nil end
 	if ((type(apitype) == "function") and apitype(v) == "ValuedText") then
-		v = safeCall(v.ToWString, v)   -- ValuedText -> WString
+		v = v:ToWString()   -- ValuedText -> WString
 	end
 	local s = v and FromWS(v) or nil
 	if (type(s) ~= "string") then return nil end
@@ -127,7 +124,7 @@ end
 
 -- the wall clock in hours (the overall's age is measured across sessions; GetAbsTimeMs is not)
 local function nowHour()
-	local ms = safeCall(common.GetLocalDateTimeMs)
+	local ms = common.GetLocalDateTimeMs and common.GetLocalDateTimeMs()
 	return (type(ms) == "number") and ms / 3600000 or nil
 end
 
@@ -135,7 +132,7 @@ end
 -- 4 boss / raid elite, 5 raid boss). The UNIT_QUALITY_* values are engine constants; the table is
 -- built from whichever of them exist. The parser only asks about targets of EVENT_UNIT_DAMAGE_
 -- RECEIVED — units by definition (devices have their own event) — so the one gate is IsExist (the
--- target may already be gone, and a stale id C-errors past pcall). Once per target per fight.
+-- target may already be gone, and a stale id logs a client error). Once per target per fight.
 local QUALITY_RANK
 local function qualityOf(id)
 	if (not QUALITY_RANK) then
@@ -149,8 +146,9 @@ local function qualityOf(id)
 		q("UNIT_QUALITY_BOSS", 4); q("UNIT_QUALITY_RAID_ELITE", 4)
 		q("UNIT_QUALITY_RAID_BOSS", 5)
 	end
-	if (id == nil or not safeCall(object.IsExist, id)) then return nil end
-	local v = safeCall(unit.GetQuality, id)
+	if (id == nil or not object.IsExist(id)) then return nil end
+	if (not object.IsUnit(id)) then return nil end
+	local v = unit.GetQuality(id)
 	return (v ~= nil) and QUALITY_RANK[v] or nil
 end
 
@@ -193,7 +191,7 @@ local function spellIconOf(id)
 	if (cached ~= nil) then return cached or nil end   -- false sentinel => resolved, no icon
 	local t, info = resourceInfo(id)
 	local tex = (type(info) == "table") and (info.texture or info.image) or nil
-	if (not tex and t == "SpellId") then tex = safeCall(spellLib.GetIcon, id) end
+	if (not tex and t == "SpellId") then tex = spellLib.GetIcon(id) end
 	_spellIconCache[id] = tex or false
 	return tex
 end
@@ -210,13 +208,13 @@ local function classIconOf(className)
 	if (cached ~= nil) then return cached or nil end
 	if (not _classIconGroupTried) then
 		_classIconGroupTried = true
-		_classIconGroup = safeCall(common.GetAddonRelatedTextureGroup, "classicons")
+		_classIconGroup = common.GetAddonRelatedTextureGroup and common.GetAddonRelatedTextureGroup("classicons")
 	end
 	local tex
 	if (_classIconGroup and _classIconGroup.GetTexture) then
 		local item = className:sub(1, 1):upper() .. className:sub(2):lower() .. "Icon"
-		tex = safeCall(_classIconGroup.GetTexture, _classIconGroup, item)
-			or safeCall(_classIconGroup.GetTexture, _classIconGroup, "UnknownIcon")
+		tex = _classIconGroup:GetTexture(item)
+			or _classIconGroup:GetTexture("UnknownIcon")
 	end
 	_classIconCache[className] = tex or false
 	return tex
@@ -233,11 +231,11 @@ local function uiIconOf(name)
 	if (cached ~= nil) then return cached or nil end
 	if (not _uiIconGroupTried) then
 		_uiIconGroupTried = true
-		_uiIconGroup = safeCall(common.GetAddonRelatedTextureGroup, "uiicons")
+		_uiIconGroup = common.GetAddonRelatedTextureGroup and common.GetAddonRelatedTextureGroup("uiicons")
 	end
 	local tex
 	if (_uiIconGroup and _uiIconGroup.GetTexture) then
-		tex = safeCall(_uiIconGroup.GetTexture, _uiIconGroup, name .. "Icon")
+		tex = _uiIconGroup:GetTexture(name .. "Icon")
 	end
 	_uiIconCache[name] = tex or false
 	return tex
@@ -261,7 +259,7 @@ local function buffInfoOf(buffInstanceId, resourceId)
 	local hit = (resourceId ~= nil) and _buffInfoCache[resourceId] or nil
 	if (hit) then return hit.icon, hit.desc end
 	if (buffInstanceId == nil) then return nil, nil end
-	local info = safeCall(object.GetBuffInfo, buffInstanceId)
+	local info = object.GetBuffInfo(buffInstanceId)
 	if (type(info) ~= "table") then return nil, nil end
 	-- no resourceId on the event (older client): fall back to the one GetBuffInfo reports, which
 	-- still saves the tooltip chain on every repeat
@@ -271,7 +269,7 @@ local function buffInfoOf(buffInstanceId, resourceId)
 	local icon = info.texture or info.image
 	local desc
 	if (info.buffId) then   -- the resource BuffId carries the tooltip description (WString)
-		local tip = safeCall(object.GetBuffTooltipInfo, info.buffId)
+		local tip = object.GetBuffTooltipInfo(info.buffId)
 		desc = descText(tip and tip.description)
 	end
 	if (key ~= nil) then _buffInfoCache[key] = {icon = icon, desc = desc} end
@@ -283,8 +281,8 @@ end
 -- The same gate as standingBuffsOf below; nil = cannot read (out of range: the parser tries later).
 local function buffIdsOf(unitId)
 	if (unitId == nil) then return nil end
-	if (unitId ~= MDM._avatarId and not safeCall(object.IsExist, unitId)) then return nil end
-	local ids = safeCall(object.GetBuffs, unitId, true)
+	if (unitId ~= MDM._avatarId and not object.IsExist(unitId)) then return nil end
+	local ids = object.GetBuffs(unitId, true)
 	return (type(ids) == "table") and ids or nil
 end
 
@@ -295,12 +293,12 @@ end
 -- nil = could not read (the parser retries on a later roster); a table = the buffs, maybe none.
 local function standingBuffsOf(unitId)
 	if (unitId == nil) then return nil end
-	if (unitId ~= MDM._avatarId and not safeCall(object.IsExist, unitId)) then return nil end
-	local ids = safeCall(object.GetBuffs, unitId, true)
+	if (unitId ~= MDM._avatarId and not object.IsExist(unitId)) then return nil end
+	local ids = object.GetBuffs(unitId, true)
 	if (type(ids) ~= "table") then return nil end
 	local out = {}
 	for _, instanceId in ipairs(ids) do
-		local info = safeCall(object.GetBuffInfo, instanceId)
+		local info = object.GetBuffInfo(instanceId)
 		if (type(info) == "table" and info.name ~= nil) then
 			local name = FromWS(info.name)
 			if (type(name) == "string" and name ~= "") then
@@ -321,10 +319,10 @@ end
 -- nil when the client cannot tell ("если его можно получить").
 local function buffCasterOf(buffInstanceId)
 	if (buffInstanceId == nil) then return nil end
-	local info = safeCall(object.GetBuffInfo, buffInstanceId)
+	local info = object.GetBuffInfo(buffInstanceId)
 	local caster = (type(info) == "table") and info.casterId or nil
 	if (caster ~= nil) then return caster end
-	local producer = safeCall(object.GetBuffProducer, buffInstanceId)
+	local producer = object.GetBuffProducer(buffInstanceId)
 	return (type(producer) == "table") and producer.casterId or nil
 end
 
@@ -332,15 +330,17 @@ end
 -- Parser.ReconstructHP). A dead unit still exists; a stranger is gated behind object.IsExist.
 local function healthLimitOf(unitId)
 	if (unitId == nil) then return nil end
-	if (unitId ~= MDM._avatarId and not safeCall(object.IsExist, unitId)) then return nil end
-	local info = safeCall(object.GetHealthInfo, unitId)
+	if (unitId ~= MDM._avatarId and not object.IsExist(unitId)) then return nil end
+	local info = object.GetHealthInfo(unitId)
 	local limit = (type(info) == "table") and info.limit or nil
 	return (type(limit) == "number" and limit > 0) and limit or nil
 end
 
 local function rageOf(id)
-	if (id ~= MDM._avatarId and not safeCall(object.IsExist, id)) then return nil end
-	local value = safeCall(unit.GetRage, id)
+	if (id == nil) then return nil end
+	if (id ~= MDM._avatarId and not object.IsExist(id)) then return nil end
+	if (not object.IsUnit(id)) then return nil end
+	local value = unit.GetRage(id)
 	if (type(value) == "number" and value >= 0 and value <= 100) then return value end
 end
 
@@ -350,7 +350,8 @@ local function combatTagOf(tag)
 	if (info == nil) then
 		local t = type(tag)
 		if (t ~= "userdata" and t ~= "table") then return nil end
-		local data = safeCall(tag.GetInfo, tag)
+		if (t == "userdata" and apitype(tag) ~= "CombatTagId") then return nil end
+		local data = tag.GetInfo and tag:GetInfo()
 		if (type(data) == "table" and data.name) then
 			info = {name = FromWS(data.name), helpful = data.isHelpful}
 		else

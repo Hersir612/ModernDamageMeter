@@ -205,7 +205,6 @@ Locales.eng = {
 
 	-- chat messages
 	CHAT_LOADED      = "loaded. /mdm dps | hps | overall | current",
-	SETUP_FAILED     = "failed to start: %s. Please send this line (it is in mods.txt too).",
 	CHAT_RESET       = "data reset",
 	MENU_MORE_N      = "... %d more",                -- a menu that does not fit: how many entries are not shown
 	CHAT_REPORT_NONE = "report: no data",

@@ -20,6 +20,9 @@ local regs = {}
 local delayedSeq, delayedQueue = 0, {}
 local panelBroadcasts = {}
 fill(_G.common, {
+	LogInfo = function() end,
+	EnablePersonalEvent = function() end, DisablePersonalEvent = function() end,
+	GetAddonSysName = function() return "UserAddon/ModernDamageMeter" end,
 	RegisterEventHandler = function(handler, event, filter) regs[#regs + 1] = {h = handler, e = event, f = filter} end,
 	-- filter-aware, like the live engine: unregistering ONE per-unit filter must not
 	-- drop the handler's other registrations (single-key filters, the UM model)
@@ -77,6 +80,7 @@ function FIRE(event, params)
 	end
 end
 fill(_G.userMods, {
+	RegisterEscSequence = function() end, NotifyEscSequence = function() end,
 	ToWString = function(s) return {ws = s} end,
 	FromWString = function(w) if (type(w) == "table") then return w.ws end return w end,
 	SendSelfChatMessage = function() end,
@@ -89,7 +93,7 @@ fill(_G.userMods, {
 		cfgStore[name] = section
 	end,
 })
-_G.avatar = {GetId = function() return 1 end, IsExist = function() return true end}
+_G.avatar = {IsAlive = function() return true end, GetId = function() return 1 end, IsExist = function() return true end}
 -- IsExist gates GetName (a despawned object makes GetName C-spam the error counter); here
 -- every referenced object exists. id 7 is the dead-ally case in the parser test.
 -- live combat flag the parser polls each tick (UniverseMeter ShouldCollectData); the test
@@ -98,6 +102,8 @@ local inCombatFlag = false
 -- buff resolution is the other engine round-trip the addon makes per event; count both halves
 local buffInfoCalls, buffTipCalls, buffProducerCalls = 0, 0, 0
 _G.object = {
+	IsUnit = function() return true end, IsPlayer = function() return true end,
+	IsDead = function() return false end, GetHealthInfo = function() end, GetBuffs = function() return {} end,
 	GetName = function(id) return {ws = (id == 1 and "Hero") or ("unit" .. tostring(id))} end,
 	IsExist = function() return true end,
 	IsInCombat = function() return inCombatFlag end,
@@ -120,16 +126,17 @@ _G.object = {
 -- group.GetMembers(): { name = WString, id = ObjectId or nil }. The 2nd member has no id
 -- (FAR/offline) — it must be skipped, not turned into a table-keyed roster entry.
 _G.group = {GetMembers = function() return { {id = 2, name = {ws = "Ally"}}, {name = {ws = "FarGuy"}} } end}
-_G.unit = {GetClass = function(id) return (id == 1) and {className = "WARRIOR"} or nil end}
+_G.unit = {GetQuality = function() end, GetRage = function() end, GetClass = function(id) return (id == 1) and {className = "WARRIOR"} or nil end}
 -- engine constants exist from load in game; Init builds its quality->rank table on first use
 _G.UNIT_QUALITY_COMMON, _G.UNIT_QUALITY_BOSS = 101, 104
 
 local launcher = boot.mock.newWidget("MDMLauncher")
 local launcherCaption = launcher:CreateChildByDesc({_tplName = "Caption"})
-_G.mainForm = {GetChildChecked = function(_, name)
+_G.mainForm = {GetChildUnchecked = function(_, name)
 	if (name == "DFHost") then return boot.host end
 	if (name == "MDMLauncher") then return launcher end
 end}
+_G.mainForm.GetChildChecked = _G.mainForm.GetChildUnchecked
 local function pressLauncher()
 	boot.mock.fireReaction("mdm_toggle_meter", {widget = launcher})
 end
@@ -141,7 +148,7 @@ end
 boot.load{}
 
 local MDM = _G.MDM
-boot.watch(MDM)
+
 MDM.GetOrderNumber = function() return 0 end   -- exact totals (actors created on first hit, below)
 
 local fails, checks = 0, 0
@@ -154,7 +161,7 @@ local function eq(label, got, want)
 end
 
 print("== addon wired up ==")
-eq("setup ran through (nothing reported)", MDM._setupError, nil)
+eq("setup completed", MDM._ready, true)
 eq("parser created", MDM.parser ~= nil, true)
 eq("window created", MDM.window ~= nil, true)
 eq("meter stays closed from the saved config", ui.shown(MDM.window.panel), false)
@@ -1396,7 +1403,8 @@ do
 		write(name, section)
 	end
 	lines = {}
-	FIRE("EVENT_UNKNOWN_SLASH_COMMAND", {text = "/mdm reset fights"})
+	local resetOK, resetError = pcall(FIRE, "EVENT_UNKNOWN_SLASH_COMMAND", {text = "/mdm reset fights"})
+	eq("write failure propagates", not resetOK and tostring(resetError):find("test first write failure", 1, true) ~= nil, true)
 	eq("failed reset only attempted the main section", table.concat(attempts, ","), "MDM")
 	eq("failed reset has no success message yet", #lines, 0)
 	eq("failed reset leaves the previous saved fight available", reloaded():GetSegmentCount(), 1)
@@ -1415,7 +1423,8 @@ do
 		if (#attempts == 1) then error("test first slot write failure") end
 		write(name, section)
 	end
-	quiet(1)
+	local slotOK, slotError = pcall(quiet, 1)
+	eq("slot failure propagates", not slotOK and tostring(slotError):find("test first slot write failure", 1, true) ~= nil, true)
 	eq("failed slot write consumed the tick", #attempts, 1)
 	eq("failed slot write is not represented as saved", reloaded():GetSegmentCount(), 0)
 	quiet(1)

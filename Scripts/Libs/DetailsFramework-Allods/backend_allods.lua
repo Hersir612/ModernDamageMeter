@@ -53,8 +53,9 @@ end
 
 local function FromWS(ws)
 	if (type(ws) == "string") then return ws end
-	local ok, s = pcall(userMods.FromWString, ws) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
-	return (ok and type(s) == "string") and s or ""
+	if (ws == nil) then return "" end
+	local s = userMods.FromWString(ws)
+	return (type(s) == "string") and s or ""
 end
 
 local floor = math.floor
@@ -91,7 +92,7 @@ function BackendMixin.FlushPlacement(self)
 	local out = {posX = p.posX, posY = p.posY, highPosX = p.highPosX, highPosY = p.highPosY,
 		sizeX = p.sizeX, sizeY = p.sizeY}
 	self._df_placed = out
-	pcall(self._df_real.SetPlacementPlain, self._df_real, out) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	self._df_real:SetPlacementPlain(out)
 end
 
 local function reflow(self)
@@ -132,7 +133,7 @@ function BackendMixin.SetRealSize(self, w, h)
 	local p = real:GetPlacementPlain()
 	if (w ~= nil) then p.sizeX = w end
 	if (h ~= nil) then p.sizeY = h end
-	pcall(real.SetPlacementPlain, real, p) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	real:SetPlacementPlain(p)
 	self._df_placed = p
 end
 function BackendMixin.SetRealWidth(self, w) BackendMixin.SetRealSize(self, w, nil) end
@@ -155,7 +156,7 @@ function BackendMixin.SetPlacedSize(self, w, h)
 	local out = {posX = placed.posX, posY = placed.posY, highPosX = placed.highPosX, highPosY = placed.highPosY,
 		sizeX = w, sizeY = h}
 	self._df_placed = out
-	pcall(self._df_real.SetPlacementPlain, self._df_real, out) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	self._df_real:SetPlacementPlain(out)
 end
 
 function BackendMixin.SetText(self, text, slot)
@@ -187,7 +188,7 @@ function BackendMixin.Show(self)
 	if (not self._df_real) then Backend:Materialize(self) end   -- materialise writes visibility itself
 	if (self._df_real and self._df_appliedShown ~= true) then
 		self._df_appliedShown = true
-		pcall(self._df_real.Show, self._df_real, true) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+		self._df_real:Show(true)
 	end
 end
 
@@ -195,7 +196,7 @@ function BackendMixin.Hide(self)
 	self._df_shown = false
 	if (self._df_real and self._df_appliedShown ~= false) then
 		self._df_appliedShown = false
-		pcall(self._df_real.Show, self._df_real, false) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+		self._df_real:Show(false)
 	end
 end
 
@@ -203,18 +204,17 @@ function BackendMixin.SetBackgroundColor(self, r, g, b, a)
 	local bg = self._df_bg
 	if (bg and bg.r == r and bg.g == g and bg.b == b and bg.a == a and self._df_real) then return end
 	self._df_bg = {r = r, g = g, b = b, a = a}
-	if (self._df_real) then pcall(self._df_real.SetBackgroundColor, self._df_real, self._df_bg) end -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	if (self._df_real) then self._df_real:SetBackgroundColor(self._df_bg) end
 end
 
 -- Background TEXTURE (the "picture" frame's icon): the template's BackLayer is a
 -- WidgetLayerSimpleTexture, so SetBackgroundTexture swaps the picture in. The texture object
 -- comes from spellLib.GetIcon / GetBuffTooltipInfo().texture (an engine resource; pass nil to
--- clear). Buffered like _df_bg so a (re)materialise re-applies it. No-op headless (mock real
--- has no SetBackgroundTexture; pcall eats it).
+-- clear). Buffered like _df_bg so a (re)materialise re-applies it.
 function BackendMixin.SetTexture(self, tex)
 	if (self._df_tex == tex and self._df_real) then return end   -- same icon already on screen (perf)
 	self._df_tex = tex
-	if (self._df_real) then pcall(self._df_real.SetBackgroundTexture, self._df_real, tex) end -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	if (self._df_real) then self._df_real:SetBackgroundTexture(tex) end
 end
 function BackendMixin.GetTexture(self) return self._df_tex end
 
@@ -227,7 +227,7 @@ function BackendMixin.GetTexture(self) return self._df_tex end
 function BackendMixin.SetPriority(self, pri)
 	if (self._df_priority == pri and self._df_real) then return end
 	self._df_priority = pri
-	if (self._df_real) then pcall(self._df_real.SetPriority, self._df_real, pri) end -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	if (self._df_real) then self._df_real:SetPriority(pri) end
 end
 function BackendMixin.GetPriority(self) return self._df_priority end
 
@@ -246,7 +246,7 @@ function BackendMixin.PushRow(self, row)
 	BackendMixin.Show(row)
 	self._df_rows = self._df_rows or {}
 	self._df_rows[#self._df_rows + 1] = row
-	pcall(self._df_real.PushBack, self._df_real, row._df_real) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	self._df_real:PushBack(row._df_real)
 end
 
 -- Destroy the pushed rows. Through their WRAPPERS, not the container's At(i) walk: the wrapper is
@@ -255,7 +255,7 @@ end
 function BackendMixin.ClearRows(self)
 	local rows = self._df_rows
 	self._df_rows = {}
-	if (self._df_real) then pcall(self._df_real.RemoveItems, self._df_real) end -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	if (self._df_real) then self._df_real:RemoveItems() end
 	if (rows) then
 		for i = #rows, 1, -1 do Backend:Destroy(rows[i]) end
 	end
@@ -267,7 +267,7 @@ end
 -- spike when a raid's actor count shifts). The pool owns the widgets' lifetime; the caller re-Shows
 -- and re-PushBacks the rows it keeps and Hides the rest.
 function BackendMixin.DetachRows(self)
-	if (self._df_real) then pcall(self._df_real.RemoveItems, self._df_real) end -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	if (self._df_real) then self._df_real:RemoveItems() end
 	self._df_rows = {}
 end
 
@@ -277,14 +277,14 @@ end
 
 function BackendMixin.EnsureVisible(self, row)
 	if (self._df_real and row and row._df_real) then
-		pcall(self._df_real.EnsureVisible, self._df_real, row._df_real) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+		self._df_real:EnsureVisible(row._df_real)
 	end
 end
 
 function BackendMixin.SetScrollOffset(self, offset)
 	if (self._df_real) then
-		pcall(self._df_real.SetContainerOffset, self._df_real, offset) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
-		pcall(self._df_real.ForceReposition, self._df_real) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+		self._df_real:SetContainerOffset(offset)
+		self._df_real:ForceReposition()
 	end
 end
 
@@ -298,7 +298,7 @@ function BackendMixin.UpdateScrollBarVisibility(self, contentH, viewportH)
 	local want = (contentH or 0) > (viewportH or 0) + 1
 	if (self._df_scrollBarShown == want) then return end
 	self._df_scrollBarShown = want
-	pcall(bar.Show, bar, want) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	bar:Show(want)
 end
 
 function BackendMixin.GetReal(self) return self._df_real end
@@ -307,7 +307,7 @@ function BackendMixin.GetReal(self) return self._df_real end
 -- static scroll-container pool
 --------------------------------------------------------------------------------
 -- The host XDB carries N hidden WidgetScrollableContainer children (these names); a
--- scrollbox binds one by GetChildChecked and positions it absolutely over its window slot.
+-- scrollbox binds one by GetChildUnchecked and positions it absolutely over its window slot.
 -- Static (not cloned) is the ONLY way the engine's native scrollbar drags. Bump the count
 -- here AND add a matching child to DFHost.(WidgetPanel).xdb if more concurrent lists are needed.
 local SCROLL_POOL = {"DFScrollStatic1", "DFScrollStatic2", "DFScrollStatic3", "DFScrollStatic4"}
@@ -319,8 +319,8 @@ function Backend:BindStaticScroll(w)
 	local c, name
 	for _, nm in ipairs(SCROLL_POOL) do
 		if (not self._scrollUsed[nm]) then
-			local ok, cand = pcall(self.host.GetChildChecked, self.host, nm, false) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
-			if (ok and cand) then self._scrollUsed[nm] = w; name = nm; c = cand; break end
+			local cand = self.host:GetChildUnchecked(nm, false)
+			if (cand) then self._scrollUsed[nm] = w; name = nm; c = cand; break end
 		end
 	end
 	if (not c) then return nil end   -- pool exhausted or host lacks the static containers
@@ -330,12 +330,12 @@ function Backend:BindStaticScroll(w)
 	self.materialised[w] = true
 	-- the scrollbar is an engine-internal child named by the HARDCODED "__ScrollBar" (not the
 	-- slot's XDB <Name>); Show() on it is allowed, rename/reparent/destroy are not.
-	local okBar, bar = pcall(c.GetChildChecked, c, "__ScrollBar", true) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
-	w._df_scrollBar = okBar and bar or nil
+	local bar = c:GetChildUnchecked("__ScrollBar", true)
+	w._df_scrollBar = bar
 	w._df_scrollBarShown = nil   -- whatever a prior user of this slot left the bar at: the first update writes
-	pcall(c.RemoveItems, c) -- luacheck: read globals pcall (docs/lua-exceptions.md#1; clear any rows left by a prior user of this pool slot)
+	c:RemoveItems()
 	BackendMixin.FlushPlacement(w)     -- absolute position over the window slot (do NOT rename c)
-	pcall(c.Show, c, w._df_shown ~= false) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	c:Show(w._df_shown ~= false)
 	return c
 end
 
@@ -387,7 +387,7 @@ function Backend:TemplateDesc(frameType)
 	local desc = tpl:GetWidgetDesc()
 	if (desc) then
 		self._descCache[frameType] = desc
-		pcall(tpl.Show, tpl, false) -- luacheck: read globals pcall (docs/lua-exceptions.md#1; keep the template hidden)
+		tpl:Show(false)
 	end
 	return desc
 end
@@ -419,7 +419,7 @@ function Backend:Materialize(w, free)
 		real = preal:CreateChildByDesc(desc)
 	end
 	if (not (real and real.IsValid and real:IsValid())) then return nil end
-	if (w._df_name) then pcall(real.SetName, real, w._df_name) end -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	if (w._df_name) then real:SetName(w._df_name) end
 
 	w._df_real = real
 	self.realToWrapper[real] = w
@@ -430,18 +430,18 @@ function Backend:Materialize(w, free)
 
 	BackendMixin.FlushPlacement(w)
 	if (w._df_bg) then
-		pcall(real.SetBackgroundColor, real, w._df_bg) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+		real:SetBackgroundColor(w._df_bg)
 	elseif (PICKABLE[w._df_frameType]) then
-		pcall(real.SetBackgroundColor, real, {r = 0, g = 0, b = 0, a = 0}) -- luacheck: read globals pcall (docs/lua-exceptions.md#1; transparent, but pickable)
+		real:SetBackgroundColor({r = 0, g = 0, b = 0, a = 0})
 	end
-	if (w._df_tex) then pcall(real.SetBackgroundTexture, real, w._df_tex) end -- luacheck: read globals pcall (docs/lua-exceptions.md#1; picture: re-apply icon)
-	if (w._df_priority ~= nil) then pcall(real.SetPriority, real, w._df_priority) end -- luacheck: read globals pcall (docs/lua-exceptions.md#1; a brand-new widget has the template's)
+	if (w._df_tex) then real:SetBackgroundTexture(w._df_tex) end
+	if (w._df_priority ~= nil) then real:SetPriority(w._df_priority) end
 	if (w._df_textBuf) then
 		for slot, txt in pairs(w._df_textBuf) do self:WriteSlot(w, slot, txt) end
 	end
 	if (INNER[w._df_frameType]) then self:ComposeInner(w) end
 	w._df_appliedShown = (w._df_shown ~= false)
-	pcall(real.Show, real, w._df_appliedShown) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	real:Show(w._df_appliedShown)
 
 	-- cascade: materialise children already shown (handles parent-Open-after-child)
 	for _, child in ipairs(w._df_children) do
@@ -457,7 +457,7 @@ function Backend:WriteSlot(w, slot, text)
 	local target = map and map[slot]
 	local ws = ToWS(text)
 	if (target == "" or target == nil) then
-		pcall(real.SetVal, real, "text", ws) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+		real:SetVal("text", ws)
 	else
 		-- the slot's child, looked up once per engine widget: a button's caption is rewritten on
 		-- every redraw, and GetChildChecked is an engine call that answers the same child each time
@@ -469,7 +469,7 @@ function Backend:WriteSlot(w, slot, text)
 			if (not cache) then cache = {}; w._df_slotChild = cache end
 			cache[slot] = child
 		end
-		if (child) then pcall(child.SetVal, child, "text", ws) end -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+		if (child) then child:SetVal("text", ws) end
 	end
 end
 
@@ -484,7 +484,7 @@ function Backend:TemplateDescByName(tplName)
 	local desc = tpl:GetWidgetDesc()
 	if (desc) then
 		self._descCache[tplName] = desc
-		pcall(tpl.Show, tpl, false) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+		tpl:Show(false)
 	end
 	return desc
 end
@@ -498,14 +498,14 @@ function Backend:ComposeInner(w)
 	if (not (real and desc)) then return end
 	local inner = real:CreateChildByDesc(desc)
 	if (not inner) then return end
-	pcall(inner.Show, inner, true) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	inner:Show(true)
 	w._df_inner = inner
 	self.realToWrapper[inner] = w
 	if (w._df_frameType == "slider") then
 		w._df_innerW = w._df_w
 		self:SliderApply(w)
 	else
-		if (w._df_entryText ~= nil) then pcall(inner.SetText, inner, ToWS(w._df_entryText)) end -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+		if (w._df_entryText ~= nil) then inner:SetText(ToWS(w._df_entryText)) end
 	end
 end
 
@@ -514,7 +514,7 @@ function Backend:SliderRefresh(w)
 	if (w._df_inner and w._df_innerW == w._df_w) then return end
 	if (w._df_inner) then
 		self.realToWrapper[w._df_inner] = nil
-		pcall(w._df_inner.DestroyWidget, w._df_inner) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+		w._df_inner:DestroyWidget()
 		w._df_inner = nil
 	end
 	self:ComposeInner(w)
@@ -527,17 +527,17 @@ function Backend:SliderApply(w)
 	local min, max, step = w._df_smin or 0, w._df_smax or 100, w._df_sstep or 1
 	local steps = floor((max - min) / step + 0.5)
 	if (steps < 1) then steps = 1 end
-	pcall(bar.SetStepsCount, bar, steps) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	bar:SetStepsCount(steps)
 	local v = w._df_svalue or min
-	pcall(bar.SetPos, bar, floor((v - min) / step + 0.5)) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	bar:SetPos(floor((v - min) / step + 0.5))
 end
 
 function Backend:SliderValueFromPos(w)
 	local bar = w._df_inner
 	local min, max, step = w._df_smin or 0, w._df_smax or 100, w._df_sstep or 1
 	if (bar and bar.GetPos) then
-		local ok, p = pcall(bar.GetPos, bar) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
-		if (ok and type(p) == "number") then
+		local p = bar:GetPos()
+		if (type(p) == "number") then
 			local v = min + p * step
 			if (v > max) then v = max elseif (v < min) then v = min end
 			return v
@@ -549,8 +549,8 @@ end
 function Backend:EntryText(w)
 	local edit = w._df_inner
 	if (edit and edit.GetText) then
-		local ok, ws = pcall(edit.GetText, edit) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
-		if (ok and ws ~= nil) then
+		local ws = edit:GetText()
+		if (ws ~= nil) then
 			w._df_entryText = FromWS(ws)
 		end
 	end
@@ -601,11 +601,11 @@ function Backend:Destroy(w)
 	local real = w._df_real
 	local slot = w._df_poolName
 	if (slot) then
-		if (real) then pcall(real.RemoveItems, real) end -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+		if (real) then real:RemoveItems() end
 		if (self._scrollUsed) then self._scrollUsed[slot] = nil end
 		w._df_poolName, w._df_scrollBar = nil, nil
 	elseif (real) then
-		pcall(real.DestroyWidget, real) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+		real:DestroyWidget()
 	end
 	self:Forget(w)
 	detachChild(w)
@@ -713,8 +713,8 @@ function Backend:SyncTick()
 	local want = (next(self._onUpdaters) ~= nil)
 	if (want == (self._tickRegistered and true or false)) then return end
 	self._tickRegistered = want
-	if (want) then pcall(common.RegisterFrameHandler, DFBackend_OnFrame, false) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
-	else pcall(common.UnRegisterFrameHandler) end -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	if (want) then common.RegisterFrameHandler(DFBackend_OnFrame, false)
+	else common.UnRegisterFrameHandler() end
 end
 
 function Backend:EnableTick()

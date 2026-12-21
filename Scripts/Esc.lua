@@ -22,7 +22,7 @@ local function escArmPending()
 	if (not (escReady and escRegistered)) then return end
 	for i = 1, #escStack do
 		local e = escStack[i]
-		if (not e.armed) then e.armed = true; pcall(userMods.NotifyEscSequence, true, e.rank) end -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+		if (not e.armed) then e.armed = true; userMods.NotifyEscSequence(true, e.rank) end
 	end
 end
 
@@ -30,20 +30,20 @@ local function escOnReady()
 	escReady = true
 	if (escRegistered) then return end   -- a repeated READY: re-registering raises DOUBLE_REG
 	escRegistered = true
-	pcall(userMods.RegisterEscSequence, true) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	userMods.RegisterEscSequence(true)
 	escArmPending()
 end
 
 local function escOnClose(params)
 	if (not params) then return end
-	local ours = safeCall(common.GetAddonSysName)
+	local ours = common.GetAddonSysName()
 	if (params.addonName and ours and params.addonName ~= ours) then return end   -- not our close
 	local rank = params.rank or ESC_RANK
-	pcall(userMods.NotifyEscSequence, false, rank) -- luacheck: read globals pcall (docs/lua-exceptions.md#1; rule 2: acknowledge EVERY close for our addon)
+	userMods.NotifyEscSequence(false, rank)
 	for i = #escStack, 1, -1 do                       -- pop the topmost entry of this rank, run its cb
 		if (escStack[i].rank == rank) then
 			local e = table.remove(escStack, i)
-			if (e.fn) then safeCall(e.fn) end
+			if (e.fn) then e.fn() end
 			return
 		end
 	end
@@ -55,7 +55,7 @@ local ESC_ERROR_NAMES = {
 }
 local function escOnError(params)
 	if (not params) then return end   -- surfaces which rule was violated (invaluable in-game)
-	safeCall(chatSay, "[esc] error: " .. (ESC_ERROR_NAMES[params.reason] or ("?/" .. tostring(params.reason))))
+	chatSay("[esc] error: " .. (ESC_ERROR_NAMES[params.reason] or ("?/" .. tostring(params.reason))))
 end
 
 -- Push a close callback for a freshly shown window; returns an opaque handle for EscPop on the
@@ -66,7 +66,7 @@ function MDM.EscPush(fn, rank)
 	escStack[#escStack + 1] = e
 	if (escReady and escRegistered) then
 		e.armed = true
-		pcall(userMods.NotifyEscSequence, true, e.rank) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+		userMods.NotifyEscSequence(true, e.rank)
 	end
 	return e
 end
@@ -76,7 +76,7 @@ function MDM.EscPop(handle)
 	for i = #escStack, 1, -1 do
 		if (escStack[i] == handle) then
 			table.remove(escStack, i)
-			if (handle.armed) then pcall(userMods.NotifyEscSequence, false, handle.rank) end -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+			if (handle.armed) then userMods.NotifyEscSequence(false, handle.rank) end
 			return
 		end
 	end
@@ -84,6 +84,6 @@ end
 
 -- register the Esc-manager events at module load: SCRIPT_ESCSEQUENCE_READY fires early (before
 -- setup runs), so a late registration would miss it and Esc-close would never arm.
-safeCall(common.RegisterEventHandler, escOnReady, "SCRIPT_ESCSEQUENCE_READY")
-safeCall(common.RegisterEventHandler, escOnClose, "SCRIPT_ESCSEQUENCE_CLOSE")
-safeCall(common.RegisterEventHandler, escOnError, "SCRIPT_ESCSEQUENCE_ERROR")
+common.RegisterEventHandler(escOnReady, "SCRIPT_ESCSEQUENCE_READY")
+common.RegisterEventHandler(escOnClose, "SCRIPT_ESCSEQUENCE_CLOSE")
+common.RegisterEventHandler(escOnError, "SCRIPT_ESCSEQUENCE_ERROR")

@@ -190,7 +190,7 @@ local function setupMeter(DF, avatarId, cfg)
 	-- resize: drag the bottom-right "Size" grip to resize the meter; LibDnD persists the size
 	local gripReal = MDM.window.resizeGrip and MDM.window.resizeGrip.GetReal and MDM.window.resizeGrip:GetReal()
 	if (rawget(_G, "DnD") and DnD.InitResize and panelReal and gripReal) then
-		pcall(DnD.InitResize, panelReal, gripReal, function(w, h) MDM.window:Resize(w, h) end, true, 180, 90) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+		DnD.InitResize(panelReal, gripReal, function(w, h) MDM.window:Resize(w, h) end, true, 180, 90)
 	end
 	MDM._meterResizeGrip = gripReal   -- lock also disables resizing
 end
@@ -201,7 +201,7 @@ local function setupHeaderMenus(DF)
 	-- cascade for all four buttons — a click on another button moves it there
 	MDM.menu = MDM.CreateCascadeMenu(DF, nil, {name = "MDMMenu",
 		screen = function()
-			local sc = safeCall(common.GetPosConverterParams)
+			local sc = common.GetPosConverterParams and common.GetPosConverterParams()
 			if (type(sc) == "table") then return sc.fullVirtualSizeX, sc.fullVirtualSizeY end
 			return nil, nil
 		end})
@@ -269,7 +269,7 @@ local function setupHeaderMenus(DF)
 		hoverSeq = hoverSeq + 1
 		local seq = hoverSeq
 		if (MDM.menu:IsOpenFor(btn) or not common.DelayedCall) then return end
-		pcall(common.DelayedCall, HOVER_OPEN_MS, function() -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+		common.DelayedCall(HOVER_OPEN_MS, function()
 			if (seq ~= hoverSeq or hoverKey ~= key or MDM._hidden or MDM._uiHidden) then return end
 			if (not MDM.menu:IsOpenFor(btn)) then
 				openMenu(key, btn)
@@ -477,7 +477,7 @@ local function setupTips(DF)
 	-- input, the tooltip stole the hover (cursor over tooltip -> row "leave" -> hide -> re-enter ->
 	-- show) -> flicker. DFLabel is already TransparentInput; the DFPanel backdrop is not, so flip it.
 	local ttReal = MDM.tooltip.panel.GetReal and MDM.tooltip.panel:GetReal()
-	if (ttReal and ttReal.SetTransparentInput) then pcall(ttReal.SetTransparentInput, ttReal, true) end -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	if (ttReal and ttReal.SetTransparentInput) then ttReal:SetTransparentInput(true) end
 	MDM.tooltip.panel:Hide()
 	MDM.window:SetRowHover(function(entry, params)
 		if (MDM._probeKeys) then MDM._probeRow((params and params.active) and "enter" or "leave", params) end
@@ -506,7 +506,7 @@ local function setupTips(DF)
 	DF.Backend:Open(MDM.abilityTip.panel)
 	raisePanel(MDM.abilityTip.panel, 145)   -- above the breakdown + its scroll/rows
 	local atReal = MDM.abilityTip.panel.GetReal and MDM.abilityTip.panel:GetReal()
-	if (atReal and atReal.SetTransparentInput) then pcall(atReal.SetTransparentInput, atReal, true) end -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	if (atReal and atReal.SetTransparentInput) then atReal:SetTransparentInput(true) end
 	MDM.abilityTip.panel:Hide()
 	MDM.breakdown:SetRowHover(function(entry, params)
 		local info = nil
@@ -550,7 +550,7 @@ end
 local function setupEvents()
 	common.RegisterEventHandler(ModernDamageMeter_OnSecondTimer, "EVENT_SECOND_TIMER")
 	-- hide all windows during cutscenes / when the player hides the UI (ModernUI parity)
-	pcall(common.RegisterEventHandler, ModernDamageMeter_OnInterfaceToggle, "EVENT_INTERFACE_TOGGLE") -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	common.RegisterEventHandler(ModernDamageMeter_OnInterfaceToggle, "EVENT_INTERFACE_TOGGLE")
 	-- the roster-change event set UniverseMeter listens to (EVENT_GROUP_CHANGED is not one
 	-- of them); group<->raid conversion and raid subgroup shuffles all land here
 	for _, ev in ipairs({"EVENT_GROUP_APPEARED", "EVENT_GROUP_DISAPPEARED", "EVENT_GROUP_CONVERTED",
@@ -558,7 +558,7 @@ local function setupEvents()
 		"EVENT_RAID_APPEARED", "EVENT_RAID_DISAPPEARED", "EVENT_RAID_CHANGED",
 		"EVENT_RAID_MEMBER_ADDED", "EVENT_RAID_MEMBER_REMOVED", "EVENT_RAID_MEMBER_CHANGED"}) do
 		local removed = ev == "EVENT_GROUP_MEMBER_REMOVED" or ev == "EVENT_RAID_MEMBER_REMOVED"
-		pcall(common.RegisterEventHandler, removed and onMemberRemoved or ModernDamageMeter_OnGroupChanged, ev) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+		common.RegisterEventHandler(removed and onMemberRemoved or ModernDamageMeter_OnGroupChanged, ev)
 	end
 	-- The static scroll containers are siblings of the panels. Sync after LibDnD
 	-- writes the placement, including the rollback when the user cancels a drag.
@@ -581,37 +581,40 @@ local function setupLauncher()
 	launcher:Show(not MDM._uiHidden)
 	-- The button is its own drag handle. LibDnD keeps its position within the form and saves it.
 	if (dnd) then
-		pcall(dnd.Init, launcher, launcher, true, true) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+		dnd.Init(launcher, launcher, true, true)
 	end
-	local addonName = safeCall(common.GetAddonName) or "ModernDamageMeter"
+	local addonName = common.GetAddonName() or "ModernDamageMeter"
 	local function advertise()
-		safeCall(common.SendUserModsEvent, "AOPANEL_SEND_ADDON", {name = addonName, sysName = addonName,
+		if (not common.SendUserModsEvent) then return end
+		common.SendUserModsEvent("AOPANEL_SEND_ADDON", {name = addonName, sysName = addonName,
 			param = {header = {val = ToWS("mdm")}, ptype = "button", size = 32}})
 	end
-	safeCall(common.RegisterEventHandler, advertise, "AOPANEL_START")
-	safeCall(common.RegisterEventHandler, function(p)
+	-- AOPanel events are user-defined and absent from the client event enum.
+	local function onPanelEvent(handler, event) common.RegisterEventHandler(handler, event) end
+	onPanelEvent(advertise, "AOPANEL_START")
+	onPanelEvent(function(p)
 		if (p and p.sender == addonName and not MDM._uiHidden) then MDM.Actions.toggle() end
 	end, "AOPANEL_BUTTON_LEFT_CLICK")
 	advertise()
 end
 
 local function setup()
-	if (MDM._ready) then return end
+	if (MDM._ready or MDM._setupStarted or not avatar.IsExist()) then return end
 	local DF = LibStub("DetailsFramework-Allods")
 	if (not (DF and DF.Backend and mainForm)) then chatSay("setup aborted: lib/mainForm missing"); return end
 
-	local host = safeCall(mainForm.GetChildChecked, mainForm, "DFHost", false)
+	local host = mainForm:GetChildUnchecked("DFHost", false)
 	if (not host) then chatSay("setup aborted: DFHost not found on mainForm"); return end
 	-- set before anything is built, and on purpose: a setup that fails halfway is not run again
 	-- (a second run over half-built windows would register every event twice and bind the scroll
-	-- containers again) — runSetup says it failed instead
-	MDM._ready = true
+	-- containers again)
+	MDM._setupStarted = true
 
 	DF.Backend:SetHost(host)
 	DF.Backend:RegisterReactions()
 	DF.Backend:EnableTick()
 
-	local avatarId = safeCall(avatar.GetId)
+	local avatarId = avatar.GetId()
 	MDM._avatarId = avatarId   -- deadOf() needs it to pick avatar.IsAlive() over object.IsDead() for self
 	local mainCfg, restored = loadSaved()
 	-- the saved options before anything is built: a window that read an option at its build would
@@ -635,6 +638,8 @@ local function setup()
 	-- now, so the first draw does not have to ask (a redraw reads a panel's placement only after
 	-- something could have moved it — a drag, a resize, a hide/show, this).
 	MDM.SyncScrolls()
+	MDM._ready = true
+	MDM._setupStarted = nil
 	chatSay(L.CHAT_LOADED)
 	if (mainCfg.hidden) then setMeterHidden(true) end   -- restore the saved visibility of the meter
 end
@@ -722,25 +727,14 @@ function ModernDamageMeter_OnFollowersChanged(params)
 	requestRosterRebuild()
 end
 
--- setup under the one guard that tells: an error in it used to vanish into safeCall and leave the
--- addon half built (a parser collecting, perhaps no window, no second timer) with nothing in the chat
--- or in mods.txt. It is reported now, once — the line to send — and not retried (see MDM._ready).
-local function runSetup()
-	local ok, err = pcall(setup) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
-	if (ok) then return end
-	MDM._setupError = tostring(err)
-	safeCall(common.LogInfo, "common", "[MDM] setup failed: " .. MDM._setupError)
-	chatSay(string.format(L.SETUP_FAILED, MDM._setupError))
-end
-
 function ModernDamageMeter_OnAvatarCreated()
-	runSetup()
+	setup()
 end
 
 function Init()
 	common.RegisterEventHandler(ModernDamageMeter_OnAvatarCreated, "EVENT_AVATAR_CREATED")
 	common.RegisterEventHandler(ModernDamageMeter_OnSlash, "EVENT_UNKNOWN_SLASH_COMMAND")
-	if (safeCall(avatar.IsExist)) then runSetup() end   -- addon reload after login
+	setup()   -- addon reload after login
 end
 
 Init()

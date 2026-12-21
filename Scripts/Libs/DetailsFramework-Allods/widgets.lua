@@ -271,7 +271,7 @@ function DF.CreateTextEntry(_, parent, onEnter, width, height, name)
 	function entry:SetText(text)
 		self._df_entryText = tostring(text or "")
 		local inner = self._df_inner
-		if (inner) then pcall(inner.SetText, inner, userMods.ToWString(self._df_entryText)) end -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+		if (inner) then inner:SetText(userMods.ToWString(self._df_entryText)) end
 	end
 	function entry:GetText() return Backend:EntryText(self) end
 	return entry

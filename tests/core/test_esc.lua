@@ -19,10 +19,6 @@ _G.common = {
 	RegisterEventHandler = function(fn, name) handlers[name] = fn end,
 	GetAddonSysName = function() return "UserAddon/MDM" end,
 }
-function safeCall(fn, ...)
-	if (type(fn) ~= "function") then return nil end
-	local ok, r = pcall(fn, ...); if (ok) then return r end
-end
 function chatSay() end
 
 dofile("Scripts/Esc.lua")

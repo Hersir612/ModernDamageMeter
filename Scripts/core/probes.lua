@@ -16,7 +16,7 @@ local MDM = _G.MDM
 -- Then it unhooks itself. Diagnostics only; nothing is recorded.
 local function probeOut(s)
 	chatSay("[probe] " .. s)
-	safeCall(common.LogInfo, "common", "[MDM probe] " .. s)
+	common.LogInfo("common", "[MDM probe] " .. s)
 end
 local function probeKeys(p)
 	local keys = {}
@@ -31,13 +31,14 @@ end
 -- a method of an engine userdata, or nil: indexing a userdata that has no such method is a Lua error
 local function probeMethod(obj, name)
 	if (obj == nil) then return nil end
-	local m = safeCall(function() return obj[name] end)
+	if (type(obj) ~= "table" and (type(obj) ~= "userdata" or apitype(obj) ~= "CombatTagId")) then return nil end
+	local m = obj[name]
 	return (type(m) == "function") and m or nil
 end
 local function probeTag(st, tag)
 	local t = (type(apitype) == "function") and apitype(tag) or nil
 	local getInfo = probeMethod(tag, "GetInfo")
-	local info = getInfo and safeCall(getInfo, tag) or nil
+	local info = getInfo and getInfo(tag) or nil
 	local nm = (type(info) == "table" and info.name ~= nil) and FromWS(info.name) or "?"
 	local s = nm .. "[" .. tostring(t or type(tag)) .. (type(info) == "table" and (info.isHelpful and ",+" or ",-") or "") .. "]"
 	local prev = st.firstTag[nm]
@@ -45,7 +46,7 @@ local function probeTag(st, tag)
 		st.firstTag[nm] = tag
 	else
 		local isEqual = probeMethod(prev, "IsEqual")
-		local isEq = isEqual and safeCall(isEqual, prev, tag)
+		local isEq = isEqual and isEqual(prev, tag)
 		s = s .. string.format("{==%s str==%s IsEqual=%s}", tostring(prev == tag),
 			tostring(tostring(prev) == tostring(tag)), tostring(isEq))
 	end
@@ -60,7 +61,7 @@ local function probeEvent(kind, p)
 	if (kind == "dead") then
 		local what = (p.lethal ~= nil) and "lethal blow" or (p.alive ~= nil) and ("avatar alive=" .. tostring(p.alive)) or "dead changed"
 		probeOut(string.format("dead: %s unit=%s at %s ms", what, tostring(p.unitId or p.targetId or "self"),
-			tostring(safeCall(common.GetLocalDateTimeMs) or "?")))
+			tostring(common.GetLocalDateTimeMs and common.GetLocalDateTimeMs() or "?")))
 		return
 	end
 	-- a source refinement ("upd", client 18.0 *_UPDATE) spends the damage budget
@@ -116,7 +117,7 @@ local function probeRow(kind, p)
 		st.keysDone[kind] = true
 		probeOut(kind .. " keys: " .. probeKeys(p))
 	end
-	probeOut(string.format("%s kbFlags=%s at %s ms", kind, tostring(p.kbFlags), tostring(safeCall(common.GetAbsTimeMs) or "?")))
+	probeOut(string.format("%s kbFlags=%s at %s ms", kind, tostring(p.kbFlags), tostring(common.GetAbsTimeMs() or "?")))
 	if (st.click <= 0 and st.rclick <= 0 and st.enter <= 0 and st.leave <= 0) then
 		MDM._probeKeys = nil
 		probeOut("keys done")
@@ -141,7 +142,7 @@ local function startProbeChat(what)
 	if (what == "fill") then
 		local set = type(mission) == "table" and mission.SetChatInputText
 		if (type(set) ~= "function") then probeOut("chat fill: no mission.SetChatInputText"); return end
-		safeCall(set, ToWS("MDM probe"), 9)
+		set(ToWS("MDM probe"), 9)
 		probeOut("chat fill: asked; is \"MDM probe\" in the chat input line?")
 		return
 	end
@@ -162,7 +163,7 @@ local function startProbeChat(what)
 		probeOut("chat " .. ns .. " (" .. type(t) .. "): " .. ((#names > 0) and table.concat(names, " ") or "-"))
 	end
 	local get = type(mission) == "table" and mission.GetChatInput
-	local input = (type(get) == "function") and safeCall(get) or nil
+	local input = (type(get) == "function") and get() or nil
 	probeOut("chat input: " .. ((type(input) == "table") and probeKeys(input) or type(input)))
 	probeOut("chat done; \"/mdm probe chat fill\" prefills the input line (sends nothing)")
 end
@@ -194,9 +195,9 @@ local function probeBuffEvent(p, isValor, caster)
 	end
 	if (not isValor) then return end
 	st.left = st.left - 1
-	local info = safeCall(object.GetBuffInfo, p.buffId)
+	local info = object.GetBuffInfo(p.buffId)
 	local infoCaster = (type(info) == "table") and info.casterId or nil
-	local direct = safeCall(object.GetBuffProducer, p.buffId)
+	local direct = object.GetBuffProducer(p.buffId)
 	local roster = MDM.parser and MDM.parser.roster or {}
 	probeOut(string.format("valor on %s: name=%s sys=%s res=%s vis=%s -> caster=%s (%s); info.casterId=%s; GetBuffProducer={%s}",
 		tostring(p.objectId), tostring(p.buffName and FromWS(p.buffName)), tostring(p.sysName), tostring(p.resourceId),
@@ -231,7 +232,7 @@ local function startProbeRage(n)
 		end
 	end
 	p.probe_rage = report
-	safeCall(common.DelayedCall, 60000, function()
+	common.DelayedCall(60000, function()
 		if (p.probe_rage ~= report) then return end
 		p.probe_rage = nil
 		probeOut(string.format("rage done: avatar=%d group=%d", selfEvents, groupEvents))

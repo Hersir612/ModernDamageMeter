@@ -22,7 +22,7 @@ dofile("Scripts/window/window.lua")
 dofile("Scripts/window/fights.lua")
 
 local MDM = _G.MDM
-boot.watch(MDM)
+
 MDM.GetOrderNumber = function() return 0 end
 
 local fails, checks = 0, 0

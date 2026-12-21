@@ -32,7 +32,7 @@ local function perfCommand(what)
 		for slot = 1, MDM.FIGHT_SLOTS do names[#names + 1] = "_fight" .. slot end
 		local total, parts = 0, {}
 		for _, suffix in ipairs(names) do
-			local bytes = MDM.CfgBytes(safeCall(userMods.GetAvatarConfigSection, addonName() .. suffix))
+			local bytes = MDM.CfgBytes(userMods.GetAvatarConfigSection(addonName() .. suffix))
 			if (bytes > 0) then
 				total = total + bytes
 				parts[#parts + 1] = string.format("%s %d", (suffix == "") and "main" or suffix:sub(2), bytes)

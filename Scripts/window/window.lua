@@ -326,7 +326,7 @@ function MDM.CreateBarList(DF, parent, opts)
 		if (hiddenRows <= 0) then return 1 end
 		local sr = list.scroll.GetReal and list.scroll:GetReal()
 		if (not (sr and sr.GetContainerOffset and sr.GetMaxContainerOffset)) then return 1 end
-		local off, max = safeCall(sr.GetContainerOffset, sr), safeCall(sr.GetMaxContainerOffset, sr)
+		local off, max = sr:GetContainerOffset(), sr:GetMaxContainerOffset()
 		if (type(off) ~= "number" or type(max) ~= "number" or max <= 0) then return 1 end
 		return math.floor(off / max * hiddenRows + 0.5) + 1
 	end
@@ -351,7 +351,7 @@ function MDM.CreateBarList(DF, parent, opts)
 			pin:SetBackgroundColor(0.10, 0.10, 0.11, 1)   -- opaque: the row under it must not show through
 			DF.Backend:Open(pin)
 			local r = pin.GetReal and pin:GetReal()
-			if (r and r.SetPriority) then safeCall(r.SetPriority, r, opts.pinPriority or 55) end   -- above the container (50)
+			if (r and r.SetPriority) then r:SetPriority(opts.pinPriority or 55) end   -- above the container (50)
 			pinShown, pinW = true, list.width
 		end
 		local x, y, w = list._syncX, list._syncY + (vis - 1) * (rowHeight + 1), list.width
@@ -391,7 +391,7 @@ function MDM.CreateBarList(DF, parent, opts)
 		local wantShown = (list.panel._df_shown ~= false) and (list._scrollHidden ~= true)
 		if (list._scrollShown ~= wantShown) then
 			list._scrollShown = wantShown
-			pcall(sr.Show, sr, wantShown) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+			sr:Show(wantShown)
 			if (list._pinEntry or pinShown) then updatePin(false) end   -- the pinned row shows and hides with the list
 		end
 		-- a hidden window's geometry is nobody's business until it is shown again (its SyncScroll
@@ -405,7 +405,7 @@ function MDM.CreateBarList(DF, parent, opts)
 		list._syncX, list._syncY, list._syncW, list._syncH = x, y, w, h
 		local sp = sr:GetPlacementPlain()
 		sp.posX, sp.posY, sp.sizeX, sp.sizeY = x, y, w, h
-		pcall(sr.SetPlacementPlain, sr, sp) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+		sr:SetPlacementPlain(sp)
 		if (list._pinEntry) then updatePin(false) end   -- ...and follows the panel
 	end
 	-- the panel may have moved or changed visibility: re-glue now
@@ -416,9 +416,9 @@ function MDM.CreateBarList(DF, parent, opts)
 	-- the bar, so hovering the bar's lower half landed on the tooltip -> flicker. To the right of
 	-- the bar it never overlaps the cursor.
 	local function rowXY(params)
-		if (not (params and params.widget)) then return nil, nil end
-		local r = safeCall(params.widget.GetRealRect, params.widget)
-		local sc = common and safeCall(common.GetPosConverterParams)
+		if (not (params and params.widget and params.widget.GetRealRect)) then return nil, nil end
+		local r = params.widget:GetRealRect()
+		local sc = common and common.GetPosConverterParams and common.GetPosConverterParams()
 		if (type(r) == "table" and type(sc) == "table" and (sc.realSizeX or 0) > 0) then
 			return (r.x2 or 0) * sc.fullVirtualSizeX / sc.realSizeX,
 			       (r.y1 or 0) * sc.fullVirtualSizeY / sc.realSizeY

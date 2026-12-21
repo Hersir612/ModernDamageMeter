@@ -25,13 +25,6 @@ MDM.container_type = {
 	CONTAINER_ENERGY_CLASS = 3, CONTAINER_MISC_CLASS = 4,
 }
 
--- pcall wrapper (DF:Dispatch analog)
-function MDM:Dispatch(func, ...)
-	if (type(func) ~= "function") then return end
-	local ok, a, b, c, d = pcall(func, ...) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
-	if (ok) then return a, b, c, d end
-end
-
 -- The key a spell is saved under (core/pack.lua): an id-less spell's own key (a name, melee's 1),
 -- else the name its event carried, else the resolver's name for its id, else "spell <id>". A fight
 -- restored from the config keys its spells by it, and so a live spell finds its restored row by it

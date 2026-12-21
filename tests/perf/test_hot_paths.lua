@@ -187,6 +187,7 @@ _G.avatar = {
 	IsAlive = function() bump("avatar.IsAlive"); return not deadIds[AVATAR] end,
 }
 _G.object = {
+	IsPlayer = function() bump("object.IsPlayer"); return true end,
 	GetName = function(id) bump("object.GetName"); return {ws = "unit" .. tostring(id)} end,
 	IsExist = function() bump("object.IsExist"); return true end,
 	IsInCombat = function(id) bump("object.IsInCombat"); return inCombatIds[id] and true or false end,
@@ -217,7 +218,6 @@ _G.raid = {
 _G.UNIT_QUALITY_COMMON, _G.UNIT_QUALITY_BOSS = 101, 104
 _G.unit = {
 	GetClass = function() bump("unit.GetClass"); return {className = "WARRIOR"} end,
-	IsPlayer = function() bump("unit.IsPlayer"); return true end,
 	GetFollowers = function() bump("unit.GetFollowers"); return {} end,
 	-- ids 5000..5999 are the raid scenarios' bosses: their pulls go into the boss journal
 	GetQuality = function(id)
@@ -313,10 +313,11 @@ function mockDF:CreateScrollBox(_, name, opts)
 end
 _G.LibStub = function() return mockDF end
 local launcher = {GetChildChecked = function() return {SetVal = function() end} end, Show = function() end}
-_G.mainForm = {GetChildChecked = function(_, name)
+_G.mainForm = {GetChildUnchecked = function(_, name)
 	if (name == "MDMLauncher") then return launcher end
 	return {}
 end}
+_G.mainForm.GetChildChecked = _G.mainForm.GetChildUnchecked
 
 --------------------------------------------------------------------------------
 -- load the addon chain in AddonDesc order. LibDnD and Esc stay out: the budgets below were measured
@@ -457,21 +458,6 @@ local removes = 0
 do
 	local rawRemove = table.remove
 	table.remove = function(...) removes = removes + 1; return rawRemove(...) end
-end
-
--- MDM:Dispatch runs the parser's callbacks (the fight's end that saves the fight, a death) under
--- pcall and says nothing when one throws: in the client that is a fight silently not saved. Here
--- every swallowed error is printed and counted, and the count is budgeted at zero at the end.
-local swallowed = 0
-MDM.Dispatch = function(_, fn, ...)
-	if (type(fn) ~= "function") then return end
-	local res = {pcall(fn, ...)}
-	if (not res[1]) then
-		swallowed = swallowed + 1
-		print("  !! a callback threw (swallowed by MDM:Dispatch): " .. tostring(res[2]))
-		return
-	end
-	return unpack(res, 2, table.maxn(res))
 end
 
 local function reset()
@@ -1577,7 +1563,6 @@ do
 end
 
 print("== the whole run ==")
-budget("callbacks that threw inside MDM:Dispatch", swallowed, 0)
 
 print(string.format("\n%d checks, %d failures", checks, fails))
 os.exit(fails == 0 and 0 or 1)

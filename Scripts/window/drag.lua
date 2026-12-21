@@ -19,7 +19,7 @@ local function wireDrag(panel, handle)
 	local panelReal = panel and panel.GetReal and panel:GetReal()
 	local handleReal = handle and handle.GetReal and handle:GetReal()
 	if (not (rawget(_G, "DnD") and panelReal and handleReal)) then return end
-	pcall(DnD.Init, panelReal, handleReal, true, false) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	DnD.Init(panelReal, handleReal, true, false)
 	MDM._dragHandles[#MDM._dragHandles + 1] = handleReal   -- for the lock button (DnD.Enable on/off)
 end
 local function lockCaption() return MDM._locked and L.BTN_UNLOCK or L.BTN_LOCK end
@@ -27,9 +27,9 @@ local function applyLock()
 	if (not rawget(_G, "DnD")) then return end
 	local enable = not (MDM._locked and true or false)   -- dragging enabled == not locked
 	for _, handle in ipairs(MDM._dragHandles) do
-		pcall(DnD.Enable, handle, enable) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+		DnD.Enable(handle, enable)
 	end
-	if (MDM._meterResizeGrip) then pcall(DnD.Enable, MDM._meterResizeGrip, enable) end -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	if (MDM._meterResizeGrip) then DnD.Enable(MDM._meterResizeGrip, enable) end
 end
 local function toggleLock()
 	MDM._locked = not (MDM._locked and true or false)
@@ -70,7 +70,7 @@ local function placeBesideMeter(win)
 	local x, y, w = meterBox()
 	if (not x or dndPlaced(win.panel)) then return end
 	local left = x + w + 4
-	local sc = safeCall(common.GetPosConverterParams)
+	local sc = common.GetPosConverterParams and common.GetPosConverterParams()
 	if (sc and sc.fullVirtualSizeX and left + win.width > sc.fullVirtualSizeX and x >= win.width + 4) then
 		left = x - win.width - 4
 	end
@@ -83,7 +83,7 @@ end
 -- DFHost children, so this works. No-op headless (mock real has no SetPriority).
 local function raisePanel(panel, pri)
 	local r = panel and panel.GetReal and panel:GetReal()
-	if (r and r.SetPriority) then pcall(r.SetPriority, r, pri) end -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	if (r and r.SetPriority) then r:SetPriority(pri) end
 end
 
 MDM.Drag = {

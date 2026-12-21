@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
--- ModernDamageMeter :: Scripts/Utils.lua — low-level helpers (WString boundary, safe calls).
+-- ModernDamageMeter :: Scripts/Utils.lua — low-level helpers (WString boundary and chat).
 -- Global functions are the Allods idiom (implicit-global functions are allowed; variables are not).
 
 -- Lua string -> WString
@@ -15,15 +15,7 @@ function FromWS(ws)
 	return s or ""
 end
 
--- pcall wrapper: result, or nil on error (avatar.*/object.* throw before login)
-function safeCall(fn, ...)
-	if (type(fn) ~= "function") then return nil end
-	local ok, a, b, c, d = pcall(fn, ...) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
-	if (ok) then return a, b, c, d end
-	return nil
-end
-
 -- user-facing line in the "Дополнения" chat channel
 function chatSay(text)
-	pcall(userMods.SendSelfChatMessage, ToWS("[MDM] " .. tostring(text)), "notice") -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	userMods.SendSelfChatMessage(ToWS("[MDM] " .. tostring(text)), "notice")
 end

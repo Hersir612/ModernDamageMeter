@@ -37,7 +37,7 @@ function chatSay() end   -- Utils.lua's, silenced: what the report channel says 
 dofile("Scripts/core/report.lua")
 
 local MDM = _G.MDM
-boot.watch(MDM)
+
 
 local fails, checks = 0, 0
 local function eq(label, got, want)

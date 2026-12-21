@@ -18,7 +18,7 @@ MDM.Perf = Perf
 ---@type table<string, number>
 local perf = {}
 local function perfClocks()
-	return safeCall(common.GetLocalDateTimeMs) or 0, safeCall(common.GetAbsTimeMs) or 0
+	return common.GetLocalDateTimeMs() or 0, common.GetAbsTimeMs() or 0
 end
 local function perfNodes(v)
 	if (type(v) ~= "table") then return 1 end
@@ -36,7 +36,7 @@ local function perfStep(key, fn, ...)
 end
 local function perfOut(s)
 	chatSay("[perf] " .. s)
-	safeCall(common.LogInfo, "common", "[MDM perf] " .. s)
+	common.LogInfo("common", "[MDM perf] " .. s)
 end
 
 -- a section write's weight on the line: one more write, its nodes, its bytes in the config file

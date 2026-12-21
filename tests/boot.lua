@@ -47,25 +47,6 @@ function boot.load(opts)
 	end
 end
 
--- Callback errors the libraries swallow (DF:Dispatch, MDM:Dispatch drop them silently, as the
--- client needs): a test that runs through them must still see them. boot.watch(tbl) makes
--- tbl:Dispatch record and print what it swallows; boot.done() counts them as failures.
-boot.swallowed = {}
-function boot.watch(tbl)
-	if (not tbl or tbl._bootWatched) then return end
-	tbl._bootWatched = true
-	tbl.Dispatch = function(_, fn, ...)
-		if (type(fn) ~= "function") then return end
-		local res = {pcall(fn, ...)}
-		if (not res[1]) then
-			boot.swallowed[#boot.swallowed + 1] = tostring(res[2])
-			print("  !! a callback threw (swallowed by Dispatch): " .. tostring(res[2]))
-			return
-		end
-		return res[2], res[3], res[4], res[5]   -- what the original hands back: four values at most
-	end
-end
-
 -- The REAL DetailsFramework-Allods on its widget mock (both vendored by scripts/vendor-df.sh; a
 -- test that needs them fails without them — a skipped UI test measures nothing). Loads the lib in
 -- the manifest's order, the mock before the backend (it installs `common` and `userMods`), opens a
@@ -92,20 +73,12 @@ function boot.ui()
 	DF.Backend:SetHost(host)
 	DF.Backend:RegisterReactions()
 	DF.Backend:EnableTick()
-	boot.watch(DF)
+
 	boot.DF, boot.mock, boot.host = DF, mock, host
 	return DF, mock
 end
 
--- The scoreboard's last line, with the swallowed callback errors counted in; exits the process.
 function boot.done(checks, fails)
-	checks = checks + 1
-	if (#boot.swallowed > 0) then
-		fails = fails + 1
-		print(string.format("  FAIL %-56s = %d", "callback errors swallowed by Dispatch", #boot.swallowed))
-	else
-		print(string.format("  ok   %-56s = 0", "callback errors swallowed by Dispatch"))
-	end
 	print(string.format("\n%d checks, %d failures", checks, fails))
 	os.exit(fails == 0 and 0 or 1)
 end

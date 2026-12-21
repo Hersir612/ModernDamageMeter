@@ -36,7 +36,7 @@ function MDM.CreateCascadeMenu(DF, parent, opts)
 	local closeMs = opts.closeMs or 600
 	local delay = opts.delay or function(ms, fn)
 		if (not (common and common.DelayedCall)) then return false end
-		return pcall(common.DelayedCall, ms, fn) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+		return common.DelayedCall(ms, fn) ~= nil
 	end
 	local m = {visible = false, levels = {}, _over = {}, _pending = 0}
 

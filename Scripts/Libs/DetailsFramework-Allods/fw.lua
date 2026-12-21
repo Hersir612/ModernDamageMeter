@@ -34,7 +34,7 @@ if (not LibStub) then
 	end
 end
 
-local MAJOR, MINOR = "DetailsFramework-Allods", 8
+local MAJOR, MINOR = "DetailsFramework-Allods", 9
 local DF = LibStub:NewLibrary(MAJOR, MINOR)
 if (not DF) then return end   -- a newer (or equal) copy already loaded
 
@@ -58,13 +58,10 @@ function DF:Mixin(target, mixin)
 	return target
 end
 
----pcall wrapper for user callbacks (upstream uses xpcall+geterrorhandler; on Allods
----we stay silent on failure — a throwing callback inside a frame handler must not
----spam the C log every tick, per reference_allods_widget_gotchas).
+---Let callback failures reach the client with their original traceback.
 function DF:Dispatch(func, ...)
 	if (type(func) ~= "function") then return end
-	local ok, a, b, c, d = pcall(func, ...) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
-	if (not ok) then return end
+	local a, b, c, d = func(...)
 	return a, b, c, d
 end
 

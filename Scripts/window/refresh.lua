@@ -120,8 +120,7 @@ end
 scheduleRefresh = function()
 	if (refreshPending or not common.DelayedCall) then return end
 	if (not (MDM.parser and MDM.parser:IsCollecting())) then return end
-	refreshPending = true
-	if (not pcall(common.DelayedCall, REFRESH_MS, refreshTick)) then refreshPending = false end -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	refreshPending = common.DelayedCall(REFRESH_MS, refreshTick) ~= nil
 end
 MDM._scheduleRefresh = scheduleRefresh   -- the parser's onFightStart hook (and the headless test)
 

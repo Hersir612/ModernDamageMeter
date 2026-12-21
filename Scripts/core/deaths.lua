@@ -59,7 +59,7 @@ local function onDeath(d)
 	end
 	if (MDM._opt.deathChat) then chatSay(text) end
 	if (MDM._opt.deathScreen and MDM.alerts) then
-		local sc = safeCall(common.GetPosConverterParams)
+		local sc = common.GetPosConverterParams and common.GetPosConverterParams()
 		MDM.alerts:Push(text, MDM:GetTime() * 1000, type(sc) == "table" and sc.fullVirtualSizeX or nil)
 	end
 end

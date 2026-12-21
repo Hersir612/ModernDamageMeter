@@ -23,6 +23,7 @@ local GHOST = id("SpellId", "")   -- the engine answers, with no name
 local exists = {[1] = true, [2] = true, [3] = true, [10] = true}
 local AVATAR = 1
 _G.object = {
+	IsPlayer = function(u) return u ~= 3 end,
 	IsExist = function(u) count("IsExist"); return exists[u] or false end,
 	GetName = function(u) count("GetName"); return ({[2] = ws("Bob"), [3] = ws("")})[u] end,
 	IsUnit = function(u) return u ~= 10 end,
@@ -44,7 +45,6 @@ _G.object = {
 	GetHealthInfo = function(u) count("GetHealthInfo"); return {limit = (u == 2) and 5000 or 0} end,
 }
 _G.unit = {
-	IsPlayer = function(u) return u ~= 3 end,
 	GetClass = function(u) return (u == 2) and {className = "MAGE"} or "nope" end,
 	GetQuality = function(u) count("GetQuality"); return (u == 2) and 104 or nil end,
 }

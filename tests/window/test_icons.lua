@@ -18,7 +18,7 @@ dofile("Scripts/window/menu.lua")
 dofile("Scripts/window/options.lua")
 
 local MDM = _G.MDM
-boot.watch(MDM)
+
 
 local fails, checks = 0, 0
 local function eq(label, got, want)

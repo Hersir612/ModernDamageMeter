@@ -47,12 +47,17 @@ function W:CreateChildByDesc(desc)
 	return c
 end
 
-function W:GetChildChecked(name)
-	bump("GetChildChecked")
+function W:GetChildUnchecked(name)
+	bump("GetChildUnchecked")
 	for _, c in ipairs(self._children) do
 		if (c._name == name) then return c end
 	end
 	return nil
+end
+
+function W:GetChildChecked(name)
+	bump("GetChildChecked")
+	return self:GetChildUnchecked(name)
 end
 
 function W:SetPlacementPlain(p) bump("SetPlacementPlain"); self._placement = p end

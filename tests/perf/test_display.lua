@@ -520,7 +520,6 @@ end
 --------------------------------------------------------------------------------
 print("== D12: the player's own row stays on the last row in sight ==")
 do
-	rawset(_G, "safeCall", rawget(_G, "safeCall") or function(fn, ...) if (type(fn) == "function") then return fn(...) end end)
 	local function pinOf()
 		for _, w in pairs(backend.realToWrapper) do if (w._df_name == "MDMPin") then return w end end
 	end

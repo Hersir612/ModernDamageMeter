@@ -14,9 +14,9 @@ local perfStep, perfCount = Perf.step, Perf.count
 -- view-state + data persistence via userMods config. Uses the PER-CHARACTER config
 -- (GetAvatarConfigSection) so each character/rebirth keeps its OWN meter history and settings —
 -- the GlobalConfigSection is account-wide, which made all characters share one save (and the last
--- to log out overwrote it). safeCall-guarded so it's a no-op headless (no config API there).
-local function addonName() return safeCall(common.GetAddonName) or "ModernDamageMeter" end
-local function loadCfg() return safeCall(userMods.GetAvatarConfigSection, addonName()) or {} end
+-- to log out overwrote it).
+local function addonName() return common.GetAddonName() or "ModernDamageMeter" end
+local function loadCfg() return userMods.GetAvatarConfigSection(addonName()) or {} end
 
 -- WHEN the config is written. After any Set*ConfigSection the client writes its whole config file
 -- out again — every section of every character, outside Lua — so each write is a hitch the size of
@@ -68,13 +68,14 @@ MDM._bosses = {}
 -- every section write goes through here, so the line counts all of them
 local function writeSection(name, section)
 	perfCount(section)
-	return perfStep("writeMs", pcall, userMods.SetAvatarConfigSection, name, section) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	perfStep("writeMs", userMods.SetAvatarConfigSection, name, section)
+	return true
 end
 -- Segment persistence (Details! keeps its segments in SavedVariables the same way): the last fights
 -- and the overall survive addon reloads and relogs. Each lives in its OWN config section — see
 -- MDM.NewSegmentStore in core/persist.lua for why — named after the addon so two addons cannot meet.
 local segStore = MDM.NewSegmentStore({
-	get = function(name) return safeCall(userMods.GetAvatarConfigSection, addonName() .. "_" .. name) end,
+	get = function(name) return userMods.GetAvatarConfigSection(addonName() .. "_" .. name) end,
 	set = function(name, section) return writeSection(addonName() .. "_" .. name, section) end,
 })
 MDM._segStore = segStore
@@ -122,23 +123,26 @@ local QUIET_SECTIONS = {
 -- the account-wide section, down to what LibDnD keeps there (its keys start with "DnD"): read at
 -- the moment of the write, so a window moved since setup keeps its place
 local function dropLegacyGlobal()
-	local read, section = pcall(userMods.GetGlobalConfigSection, addonName()) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
-	if (not read) then return false end
+	local section = userMods.GetGlobalConfigSection(addonName())
 	if (type(section) ~= "table") then return true end
 	local kept = {}
 	for k, v in pairs(section) do
 		if (type(k) == "string" and k:sub(1, 3) == "DnD") then kept[k] = v end
 	end
 	perfCount(kept)
-	return perfStep("writeMs", pcall, userMods.SetGlobalConfigSection, addonName(), kept) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
+	perfStep("writeMs", userMods.SetGlobalConfigSection, addonName(), kept)
+	return true
 end
--- On failure keep the old field so a reset can still write the main section safely.
+-- Commit the removal in memory only after the client call returns.
 local function retireMainField(field)
-	local old = MDM._cfgMain[field]
+	local nextMain = {}
+	for k, v in pairs(MDM._cfgMain) do
+		if (k ~= field) then nextMain[k] = v end
+	end
+	if (not writeSection(addonName(), nextMain)) then return false end
 	MDM._cfgMain[field] = nil
-	if (writeMain()) then return true end
-	MDM._cfgMain[field] = old
-	return false
+	dirty.main = nil
+	return true
 end
 local function saveQuietSection(name)
 	if (name == "main") then return writeMain() end
@@ -262,11 +266,11 @@ local function loadSaved()
 	-- Before the config became per-character everything lived in the account-wide section, which
 	-- LibDnD still uses for the window places. The fights left there are dead weight — nothing has
 	-- read them since — in a file the client rewrites whole on every section write.
-	local globalCfg = safeCall(userMods.GetGlobalConfigSection, addonName())
+	local globalCfg = userMods.GetGlobalConfigSection(addonName())
 	if (type(globalCfg) == "table" and globalCfg.segments ~= nil) then markDirty("legacyGlobal") end
 	-- the boss journal and the death watch used to live in the main section too: each click on a
 	-- mode wrote the whole journal out again. They move into their own sections, once.
-	local bosses = safeCall(userMods.GetAvatarConfigSection, addonName() .. "_bosses")
+	local bosses = userMods.GetAvatarConfigSection(addonName() .. "_bosses")
 	if (type(bosses) == "table" and type(bosses.list) == "table") then
 		MDM._bosses = MDM.UnpackBossLog(bosses)
 		if (bosses.v ~= 2) then markDirty("bosses") end   -- written before the rows: rewritten once
@@ -275,7 +279,7 @@ local function loadSaved()
 		MDM._bosses = mainCfg.bossLog
 		markDirty("bosses")
 	end
-	local watch = safeCall(userMods.GetAvatarConfigSection, addonName() .. "_watch")
+	local watch = userMods.GetAvatarConfigSection(addonName() .. "_watch")
 	if (type(watch) == "table") then
 		loadWatch(watch)
 		if (mainCfg.deathWatch ~= nil) then mainCfg.deathWatch = nil; markDirty("main") end

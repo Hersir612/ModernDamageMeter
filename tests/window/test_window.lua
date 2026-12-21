@@ -7,7 +7,7 @@
 local boot = require("tests.boot")
 local ui = require("tests.ui")
 local DF = boot.ui()   -- the lib + its widget mock (vendored by scripts/vendor-df.sh)
-dofile("Scripts/Utils.lua")   -- safeCall: the list asks the engine how far it is scrolled
+dofile("Scripts/Utils.lua")
 local C = "Scripts/classes/"
 dofile(C .. "Core.lua")
 dofile(C .. "class_spelldamage.lua")
@@ -22,7 +22,7 @@ dofile("tests/locale_boot.lua")   -- L proxy + English catalog (window/Init read
 dofile("Scripts/window/window.lua")
 
 local MDM = _G.MDM
-boot.watch(MDM)
+
 MDM.GetOrderNumber = function() return 0 end   -- exact totals
 
 local fails, checks = 0, 0

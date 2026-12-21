@@ -21,8 +21,7 @@ local function resolve()
 	local lang
 	local c = common
 	if (type(c) == "table" and c.GetLocalization) then
-		local ok, r = pcall(c.GetLocalization) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
-		if (ok) then lang = r end
+		lang = c.GetLocalization()
 	end
 	activeLang = (lang and Locales[lang]) and lang or "eng"
 end

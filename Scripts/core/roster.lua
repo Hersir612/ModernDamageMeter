@@ -26,14 +26,13 @@ local function buildRoster(avatarId)
 		-- unit.GetFollowers C-logs "InteractiveObject with ObjectId [...] not found (not an
 		-- InteractiveObject?)" and bumps the raid handlers' error counter for every member whose
 		-- object the client hasn't loaded — i.e. anyone out of range when the roster rebuilds.
-		-- safeCall does NOT suppress that C-side line (same class as deadOf/inCombatOf/nameOf),
-		-- so gate on the non-throwing object.IsExist. The AVATAR stays ungated: IsExist can read
+		-- Gate on the non-throwing object.IsExist. The AVATAR stays ungated: IsExist can read
 		-- false for your own avatar, and gating it would drop your own pets' subscriptions.
 		-- A far member's pets are picked up by the next rebuild (a raid event or
 		-- EVENT_UNIT_FOLLOWERS_LIST_CHANGED re-runs buildRoster once the object is in range).
 		local followers = nil
-		if (unitApi and (id == avatarId or safeCall(object.IsExist, id))) then
-			followers = safeCall(unitApi.GetFollowers, id)
+		if (unitApi and unitApi.GetFollowers and (id == avatarId or object.IsExist(id))) then
+			followers = unitApi.GetFollowers(id)
 		end
 		if (type(followers) == "table") then
 			for _, fid in ipairs(followers) do
@@ -46,7 +45,7 @@ local function buildRoster(avatarId)
 	end
 	addMember(avatarId)
 	local raidApi = raid
-	local members = (raidApi and safeCall(raidApi.IsExist)) and safeCall(raidApi.GetMembers) or nil
+	local members = (raidApi and raidApi.IsExist()) and raidApi.GetMembers() or nil
 	if (type(members) == "table") then
 		for _, grp in ipairs(members) do
 			if (type(grp) == "table") then
@@ -56,9 +55,9 @@ local function buildRoster(avatarId)
 			end
 		end
 	else
-		members = safeCall(group.GetMembers)
-		if (type(members) == "table") then
-			for _, m in pairs(members) do
+		local party = group.GetMembers()
+		if (type(party) == "table") then
+			for _, m in pairs(party) do
 				if (type(m) == "table") then addMember(m.id, m.name) end
 			end
 		end
@@ -96,10 +95,10 @@ end
 -- further event in that second only marks the roster dirty; OnSecondTimer does the one
 -- coalesced rebuild. Worst case is one rebuild per second instead of one per event.
 local function rebuildRosterNow()
-	if (not MDM.parser) then return end
+	if (not MDM.parser or not avatar.IsExist()) then return end
 	MDM._rosterDirty = false
 	MDM._rosterRebuiltThisSecond = true
-	MDM.parser:SetRoster(buildRoster(safeCall(avatar.GetId)))
+	MDM.parser:SetRoster(buildRoster(avatar.GetId()))
 	syncFollowerSubs(MDM.parser.roster)
 end
 

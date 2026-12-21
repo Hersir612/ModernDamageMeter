@@ -203,7 +203,6 @@ Locales.rus = {
 
 	-- chat messages
 	CHAT_LOADED      = "загружен. /mdm dps | hps | overall | current",
-	SETUP_FAILED     = "не запустился: %s. Пришлите, пожалуйста, эту строку (она есть и в mods.txt).",
 	CHAT_RESET       = "данные сброшены",
 	MENU_MORE_N      = "... ещё %d",
 	CHAT_REPORT_NONE = "отчёт: нет данных",

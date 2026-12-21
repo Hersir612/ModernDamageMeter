@@ -68,14 +68,14 @@ end
 -- engine value -> Lua string at the parser boundary. Headless mocks pass plain strings
 -- (or WS-shaped tables); in-game params.ability / sourceName / buffName are WStrings
 -- (userdata; FromWS is the Utils global) while other userdata (ObjectId) must NOT become
--- a display string — FromWS throws on those and the pcall eats it.
+-- a display string. Check the API type before conversion.
 local function asString(v)
 	if (type(v) == "string") then return (v ~= "") and v or nil end
-	if (type(v) == "userdata" or type(v) == "table") then
+	if ((type(v) == "userdata" and apitype(v) == "WString") or type(v) == "table") then
 		local fromWS = rawget(_G, "FromWS")
 		if (fromWS) then
-			local ok, s = pcall(fromWS, v) -- luacheck: read globals pcall (docs/lua-exceptions.md#1)
-			if (ok and type(s) == "string" and s ~= "") then return s end
+			local s = fromWS(v)
+			if (type(s) == "string" and s ~= "") then return s end
 		end
 	end
 	return nil
@@ -332,7 +332,7 @@ function Parser:IsCollecting() return self.collecting end
 
 -- Resolve a unit id to its class name (unit.GetClass(id).className in-game) for bar colours;
 -- nil when unknown so the window falls back to its palette. ROSTER-GATED: unit.GetClass is
--- only valid for player ids — on mobs/nil it C-errors ("Can't get Game::ID") past pcall and
+-- only valid for player ids — on mobs/nil it C-errors ("Can't get Game::ID") and
 -- bumps the engine's handler error counter on every combat event (the LuaObjectIsDead
 -- lesson again). Enemies/environment never have a class anyway.
 -- Cached per roster id (a class does not change; the id leaves the cache with the roster, so a
@@ -444,7 +444,7 @@ function Parser:_recordDeath(id, name, atMs, edge)
 	if (self._deadState[id]) then return end
 	self._deadState[id] = true
 	self._pendingDeath[id] = nil
-	if (wasAlive and self.onDeathEdge) then MDM:Dispatch(self.onDeathEdge, name, self.collecting and true or false) end
+	if (wasAlive and self.onDeathEdge) then self.onDeathEdge(name, self.collecting and true or false) end
 	if (not self.combat) then return end
 	local a, aNew = self.combat:MiscContainer():GetOrCreateActor(id, name, nil, true)
 	if (aNew) then a.classe = self:ClassOf(id) or a.classe end   -- deaths-view bar colour
@@ -493,7 +493,7 @@ function Parser:_recordDeath(id, name, atMs, edge)
 	self:_touch()
 	if (self.onDeath and self.collecting) then
 		local k = killingBlow(events)
-		MDM:Dispatch(self.onDeath, {name = name, ability = k and k.ability, spellId = k and k.spellId,
+		self.onDeath({name = name, ability = k and k.ability, spellId = k and k.spellId,
 			source = k and k.source, amount = k and k.amount})
 	end
 end
@@ -542,7 +542,7 @@ function Parser:_settleDeath(id, pd)
 		self:_recordDeath(id, name, t, pd.edge)
 	else
 		if (pd.edge and self._deadState[id] ~= true and self.onDeathEdge) then
-			MDM:Dispatch(self.onDeathEdge, name, false)
+			self.onDeathEdge(name, false)
 		end
 		self._deadState[id] = true
 	end
@@ -686,7 +686,7 @@ function Parser:SetRoster(map, petOwners)
 	-- sometimes lists the queried unit among unit.GetFollowers(id), so buildRoster can hand us
 	-- petOwners[memberId] = ownerId for an id that is ALSO a roster member. Left in, that id
 	-- gets a SECOND {sourceId=id} outgoing filter below — the live client rejects the
-	-- duplicate (event,params) registration with a console line pcall can't suppress (the
+	-- duplicate (event,params) registration with a console error (the
 	-- EVENT_UNIT_DAMAGE_RECEIVED / EVENT_HEALING_RECEIVED "same params already registered" spam)
 	-- — and OnDamage would re-attribute that member's own damage to the bogus owner. Roster
 	-- subscription already covers these ids; drop them from the pet set.
@@ -1014,7 +1014,7 @@ function Parser:_touchRecap(chain, entry)
 				if (overall._packDirty) then overall._packDirty[actor] = true end
 				touchDeath(overall)
 				self:_touch(overall)
-				if (self.onOverallRecapUpdate) then MDM:Dispatch(self.onOverallRecapUpdate) end
+				if (self.onOverallRecapUpdate) then self.onOverallRecapUpdate() end
 				return
 			end
 		end
@@ -1124,7 +1124,7 @@ function Parser:StartFight(lethalTarget)
 	end
 	self:_touch()
 	self:_replayStash()
-	if (self.onFightStart) then MDM:Dispatch(self.onFightStart) end
+	if (self.onFightStart) then self.onFightStart() end
 end
 
 function Parser:StopFight()
@@ -1155,7 +1155,7 @@ function Parser:StopFight()
 		self:_touch()
 		-- fight-end hook (Init persists the segment history here); after `collecting`
 		-- flips so the callback sees a settled state
-		if (self.onFightStop) then MDM:Dispatch(self.onFightStop, self.combat) end
+		if (self.onFightStop) then self.onFightStop(self.combat) end
 		return
 	end
 	self.collecting = false

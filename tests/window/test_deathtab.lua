@@ -23,7 +23,7 @@ dofile("Scripts/window/tipdata.lua")
 dofile("Scripts/window/breakdown.lua")
 
 local MDM = _G.MDM
-boot.watch(MDM)
+
 MDM.GetOrderNumber = function() return 0 end
 
 local fails, checks = 0, 0

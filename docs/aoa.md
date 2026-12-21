@@ -8,6 +8,7 @@
 tag=v0.16.4
 python3 scripts/package.py "$tag"
 cmp release/SHA256SUMS dist/SHA256SUMS
+mkdir -p build/check
 unzip -qo dist/ModernDamageMeter.pak -d build/check
 aas --check-release build/check/Mods/Addons/ModernDamageMeter --source . --package dist/ModernDamageMeter.pak --tag "$tag"
 aoa registry check addon-manifest.json --tag "$tag" --package dist/ModernDamageMeter.pak
