@@ -65,9 +65,20 @@ _G.spellLib = {
 	GetIcon = function(s) count("GetIcon"); return (s == FIREBALL_PLAIN) and "icon:Frost" or nil end,
 }
 _G.cartographer = {GetMapModifierInfo = function(m) count("GetMapModifierInfo"); return (m == FOG) and {name = ws("Fog"), texture = "tex:Fog"} or nil end}
+-- The client raises an error on GetTexture for an absent key.
+local function textureGroup(name, items)
+	return {
+		HasTexture = function(_, item) count("has:" .. item); return items[item] ~= nil end,
+		GetTexture = function(_, item)
+			count(name)
+			return assert(items[item], "Can't find related texture with key '" .. item .. "'")
+		end,
+	}
+end
+local classes = {WarriorIcon = "cls:WarriorIcon", UnknownIcon = "cls:UnknownIcon"}
 local groups = {
-	classicons = {GetTexture = function(_, item) count("classicons"); return (item ~= "PaladinIcon") and ("cls:" .. item) or nil end},
-	uiicons = {GetTexture = function(_, item) count("uiicons"); return (item == "CloseIcon") and "ui:Close" or nil end},
+	classicons = textureGroup("classicons", classes),
+	uiicons = textureGroup("uiicons", {CloseIcon = "ui:Close"}),
 }
 _G.group = {GetMembers = function() return { {id = 2, name = ws("")}, {id = 99, name = ws("")}, {id = 3, name = ws("Tank")} } end}
 _G.common = {
@@ -149,14 +160,22 @@ eq("a miss is resolved once", tostring(R.spellIconOf(GHOST)) .. tostring(R.spell
 
 print("== class and window icons: one texture group each, cached ==")
 eq("a class icon by its TitleCase name", MDM.ClassIcon("WARRIOR"), "cls:WarriorIcon")
+eq("the actor container's default class", MDM.ClassIcon("UNKNOW"), "cls:UnknownIcon")
 eq("no class: the Unknown icon", MDM.ClassIcon(nil), "cls:UnknownIcon")
+eq("the sentinel shares the default cache entry", asked("has:UnknownIcon"), 1)
 eq("a class without its own: Unknown", MDM.ClassIcon("PALADIN"), "cls:UnknownIcon")
+MDM.ClassIcon("PALADIN")
+eq("a missing class is checked once", asked("has:PaladinIcon"), 1)
+classes.UnknownIcon = nil
+eq("no fallback texture either", MDM.ClassIcon("FUTURE"), nil)
+classes.UnknownIcon = "cls:UnknownIcon"
 MDM.ClassIcon("WARRIOR")
 eq("the group asked for once", asked("group:classicons"), 1)
 eq("a window icon", MDM.UiIcon("Close"), "ui:Close")
 eq("an unknown one: none", MDM.UiIcon("Nope"), nil)
 asked("uiicons")
 eq("...and not asked again", tostring(MDM.UiIcon("Nope")) .. "/" .. asked("uiicons"), "nil/0")
+eq("a missing window icon is checked once", asked("has:NopeIcon"), 1)
 
 print("== buffs ==")
 local icon, desc = R.buffInfoOf(7001, 900)

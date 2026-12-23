@@ -19,6 +19,19 @@ dofile(C .. "class_misc.lua")
 dofile(C .. "container_actors.lua")
 dofile(C .. "class_combat.lua")
 dofile("tests/locale_boot.lua")   -- L proxy + English catalog (window/Init read L at load)
+-- Exercise the client path from Refresh through BuildMeterEntries to the texture group.
+local classIcons = {UnknownIcon = true, MageIcon = true}
+function common.GetAddonRelatedTextureGroup(name)
+	if (name ~= "classicons") then return nil end
+	return {
+		HasTexture = function(_, key) return classIcons[key] == true end,
+		GetTexture = function(_, key)
+			assert(classIcons[key], "Can't find related texture with key '" .. key .. "'")
+			return key
+		end,
+	}
+end
+dofile("Scripts/core/resolvers.lua")
 dofile("Scripts/window/window.lua")
 
 local MDM = _G.MDM
@@ -73,6 +86,7 @@ print("== damage mode: sorted bar-rows ==")
 win:SetAttribute(MDM.attributes.damage)
 win:Refresh()
 eq("shown rows", win.shownCount, 3)
+eq("a row before its class is known", ui.icon(win, 1), "UnknownIcon")
 eq("row1 name (top dmg)", ui.name(win, 1), "1. Hero")
 eq("row1 value", ui.amount(win, 1), 5000)
 eq("row1 fill %", ui.fill(win, 1), 1.0)
@@ -125,6 +139,7 @@ combat:DamageContainer():GetActor(1).classe = "MAGE"   -- Hero -> MAGE (blue)
 win:SetAttribute(MDM.attributes.damage)
 win:Refresh()
 eq("row1 bar uses MAGE colour", ui.color(win, 1) and ui.color(win, 1)[1], 126/255)
+eq("the same row after class resolution", ui.icon(win, 1), "MageIcon")
 
 --------------------------------------------------------------------------------
 print("== Damage Taken sub-mode (reads actor.damage_taken) ==")

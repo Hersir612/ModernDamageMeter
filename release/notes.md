@@ -1,9 +1,10 @@
-- Исправлена ошибка `Back layer not exist`, из-за которой счётчик мог не открыться при запуске или перестать обновлять строки в бою.
+- Исправлена ошибка `UnknowIcon`, из-за которой счётчик переставал обновлять строки, пока класс участника был неизвестен. Если значка нет, счётчик продолжает показывать данные боя.
+- При установке из ветки Allods Addon Manager (AAM) автоматически добавляет нужную версию DetailsFramework и указывает номер коммита в версии аддона.
 
 ### SHA-256
 
 ```text
-051d163ccf8255397d8136a509aaa03b5a84a99f855470dd534b25af84a54015  ModernDamageMeter-0.16.6.zip
-4a46d71c3e022fcebf5b29fb761274714332f8b7cf1054fc5cedb16e801fa06d  ModernDamageMeter-0.16.6-utf8.zip
-813c83ba0be64fe87f4a417cf06bbce5da6a993efa786f7726ec58023398bfe5  ModernDamageMeter.pak
+1a58a2fed196bb31e75ff6629e69da5fd911425eb2e334a5d0e6e8c5f5e93866  ModernDamageMeter-0.16.7.zip
+dd454b22ecf91cb3bb7dcf9f1f80f922f8b947448e339f50bf30a0a0561927f8  ModernDamageMeter-0.16.7-utf8.zip
+dbb2e9f0abb26f57880dff3e73c33764f0a4dcb0a41a1e3da72fe14409668760  ModernDamageMeter.pak
 ```

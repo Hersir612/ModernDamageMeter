@@ -196,6 +196,12 @@ local function spellIconOf(id)
 	return tex
 end
 
+-- The client raises an error on a missing key before GetTexture can return nil.
+local function textureIfPresent(group, key)
+	if (group and group:HasTexture(key)) then return group:GetTexture(key) end
+	return nil
+end
+
 -- class icon for the meter bar rows (the 11 classes + Unknown), from the "classicons" texture
 -- group declared in AddonDesc (assets from OLDodin's Universe). className from unit.GetClass is
 -- UPPERCASE ("WARRIOR"); the texture item names are TitleCase + "Icon" ("WarriorIcon"). The group
@@ -203,18 +209,18 @@ end
 -- MDM.ClassIcon so the window's BuildMeterEntries can stamp entry.icon.
 local _classIconGroup, _classIconGroupTried, _classIconCache = nil, false, {}
 local function classIconOf(className)
-	if (type(className) ~= "string" or className == "") then className = "UNKNOWN" end
+	-- Both new actors and restored fights use the Details sentinel "UNKNOW".
+	if (type(className) ~= "string" or className == "" or className == "UNKNOW") then className = "UNKNOWN" end
 	local cached = _classIconCache[className]
 	if (cached ~= nil) then return cached or nil end
 	if (not _classIconGroupTried) then
 		_classIconGroupTried = true
-		_classIconGroup = common.GetAddonRelatedTextureGroup and common.GetAddonRelatedTextureGroup("classicons")
+		_classIconGroup = common.GetAddonRelatedTextureGroup and common.GetAddonRelatedTextureGroup("classicons", true)
 	end
-	local tex
-	if (_classIconGroup and _classIconGroup.GetTexture) then
-		local item = className:sub(1, 1):upper() .. className:sub(2):lower() .. "Icon"
-		tex = _classIconGroup:GetTexture(item)
-			or _classIconGroup:GetTexture("UnknownIcon")
+	local item = className:sub(1, 1):upper() .. className:sub(2):lower() .. "Icon"
+	local tex = textureIfPresent(_classIconGroup, item)
+	if (not tex and item ~= "UnknownIcon") then
+		tex = textureIfPresent(_classIconGroup, "UnknownIcon")
 	end
 	_classIconCache[className] = tex or false
 	return tex
@@ -231,12 +237,9 @@ local function uiIconOf(name)
 	if (cached ~= nil) then return cached or nil end
 	if (not _uiIconGroupTried) then
 		_uiIconGroupTried = true
-		_uiIconGroup = common.GetAddonRelatedTextureGroup and common.GetAddonRelatedTextureGroup("uiicons")
+		_uiIconGroup = common.GetAddonRelatedTextureGroup and common.GetAddonRelatedTextureGroup("uiicons", true)
 	end
-	local tex
-	if (_uiIconGroup and _uiIconGroup.GetTexture) then
-		tex = _uiIconGroup:GetTexture(name .. "Icon")
-	end
+	local tex = textureIfPresent(_uiIconGroup, name .. "Icon")
 	_uiIconCache[name] = tex or false
 	return tex
 end

@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "name": "ModernDamageMeter",
+  "addonDir": ".",
+  "include": [
+    "AddonDesc.(UIAddon).xdb",
+    "addon-manifest.json",
+    "Scripts",
+    "Widgets"
+  ],
+  "exclude": [
+    "Scripts/test",
+    "**/tests"
+  ],
+  "versionStamp": {
+    "manifest": true,
+    "lua": [
+      {
+        "file": "Scripts/classes/Core.lua",
+        "assignment": "MDM.VERSION"
+      }
+    ]
+  }
+}
