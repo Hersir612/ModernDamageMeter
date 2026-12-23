@@ -1,15 +1,15 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <!-- frameType "button" template, used both as a captioned button and as a transparent
-     click overlay (no caption). Pickability comes from the StateNormal/StatePushed LayerMain
-     (DFClearTex, a real transparent texture-layer) — NOT EmptyScalingLayer + SetBackgroundColor,
-     which renders colour but isn't clickable (mirrors AceGUIClearBtn). Priority 20 keeps an
-     overlay above the bar/labels. Reaction df_click / df_hover MUST match Backend:RegisterReactions. -->
+     click overlay (no caption). Backend:Materialize calls SetBackgroundColor on the
+     button's BackLayer. StateNormal and StatePushed each need their own LayerMain
+     for mouse input. Priority 20 keeps the overlay above the bar and labels. -->
 <WidgetButton>
 	<Name>DFButton</Name>
 	<Priority>20</Priority>
 	<Children>
 		<Item href="DFCaption.(WidgetTextView).xdb" />
 	</Children>
+	<BackLayer href="DFClearTex.(WidgetLayerSimpleTexture).xdb" />
 	<Placement>
 		<QuantumScale>false</QuantumScale>
 		<X><Align>WIDGET_ALIGN_LOW</Align><Pos>0</Pos><HighPos>0</HighPos><Size>120</Size></X>
