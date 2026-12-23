@@ -154,7 +154,7 @@ local function setupData(avatarId, restored)
 	syncFollowerSubs(MDM.parser.roster)
 end
 
--- setup, the meter: built, its saved view and the options applied, opened; dragged and resized
+-- setup, the meter: built, its saved view restored, opened; dragged and resized
 local function setupMeter(DF, avatarId, cfg)
 	MDM.window = MDM.CreateMeterWindow(DF, nil, {name = "MDMWindow", rows = 10, width = 300})
 	MDM.window.redrawGate = true   -- a fight that is not live is drawn when it changed, not with every tick (win:Refresh)
@@ -173,9 +173,6 @@ local function setupMeter(DF, avatarId, cfg)
 	-- the saved segment is a position; the history is already restored, so it becomes a fight here
 	if (cfg.segMode == "overall") then MDM.SelectSegment("overall") else MDM.SelectSegmentIndex(cfg.segIndex or 0) end
 	MDM._lastSub[1], MDM._lastSub[2], MDM._lastSub[4] = cfg.lastSub1, cfg.lastSub2, cfg.lastSub4
-	-- the saved options are applied once both the window and the parser exist (they were loaded
-	-- before anything was built: see setup)
-	applyOptions()   -- rank toggle + history cap + recap window onto the freshly built window/parser
 	MDM.window.panel:SetPoint("topleft", 40, -220)
 	DF.Backend:Open(MDM.window.panel)
 	scheduleRefresh()   -- resume the live display if the addon reloaded mid-fight
@@ -208,7 +205,7 @@ local function setupHeaderMenus(DF)
 	for level = 1, 2 do
 		local panel = MDM.menu.levels[level].panel
 		DF.Backend:Open(panel)
-		raisePanel(panel, 119 + level)     -- above the scroll container (and the breakdown); level 2 over level 1
+		raisePanel(panel, 130 + level)     -- the options dropdown shares this menu, above its panel
 		panel:Hide()
 	end
 	local menus = MDM.BuildHeaderMenus({
@@ -245,10 +242,7 @@ local function setupHeaderMenus(DF)
 			end
 		end)
 	end
-	MDM.window:SetHeaderHandler("options", function()
-		closePopups()
-		MDM.Actions.toggleOptions()
-	end)
+	MDM.window:SetHeaderHandler("options", MDM.Actions.toggleOptions)
 	MDM.window:SetHeaderHandler("close", function() MDM.Actions.hide() end)
 	MDM.window:SetHeaderRightHandler("seg", function()
 		closePopups()
@@ -286,17 +280,16 @@ local function setupPopups(DF)
 	raisePanel(MDM.switch.panel, 125)      -- above the scroll container (like the menu)
 	MDM.switch:Close()
 
-	-- options window (proven primitives only: toggle buttons + steppers); values live in
-	-- MDM._opt (loaded above), persist to the config, and re-apply immediately
+	-- Options persist to the config and re-apply immediately.
 	MDM.options = MDM.CreateOptionsWindow(DF, nil, {
-		name = "MDMOptions", width = 250,
+		name = "MDMOptions", width = 250, menu = MDM.menu,
 		controls = MDM.Settings.controls(),   -- core/settings.lua: one list, in its order
 		get = function(key) return MDM._opt[key] end,
 		set = function(key, value) MDM._opt[key] = value; applyOptions(); saveOptions(); refreshWindow() end,
 	})
 	MDM.options.panel:SetPoint("topleft", MDM.window.panel, "bottomleft", 0, -4)
 	DF.Backend:Open(MDM.options.panel)
-	raisePanel(MDM.options.panel, 130)     -- options window on top of everything
+	raisePanel(MDM.options.panel, 130)
 	wireDrag(MDM.options.panel, MDM.options.dragHandle)   -- by its title row; wired while materialised
 	MDM.options:Close()
 
@@ -627,6 +620,7 @@ local function setup()
 	setupPopups(DF)
 	setupFights(DF)
 	setupBreakdown(DF, mainCfg)
+	applyOptions()   -- the parser and all three bar lists are ready
 	MDM._closeBreakdown = closeBreakdown
 	MDM._openBreakdown = openBreakdownFor
 	setupBreakdownButtons()

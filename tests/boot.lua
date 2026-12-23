@@ -47,6 +47,17 @@ function boot.load(opts)
 	end
 end
 
+-- MDM uses TextView:SetFormat directly, outside the vendored framework. Assume
+-- it drops substitutions so a stale DF text cache cannot hide a missing write.
+function boot.mockTextFormat(host, mock)
+	local W = getmetatable(host)
+	function W:SetFormat(ws)
+		mock.calls.SetFormat = (mock.calls.SetFormat or 0) + 1
+		self._format = ws.ws
+		self._vals = {}
+	end
+end
+
 -- The REAL DetailsFramework-Allods on its widget mock (both vendored by scripts/vendor-df.sh; a
 -- test that needs them fails without them — a skipped UI test measures nothing). Loads the lib in
 -- the manifest's order, the mock before the backend (it installs `common` and `userMods`), opens a
@@ -66,6 +77,7 @@ function boot.ui()
 	end
 	local DF = assert(rawget(_G, "DetailsFramework"), "boot.ui: the lib did not load")
 	local host = mock.newHost()
+	boot.mockTextFormat(host, mock)
 	-- what LibDnD asks of an engine widget to name its saved place (DnD.GetWidgetTreePath)
 	local W = getmetatable(host)
 	W.GetName = W.GetName or function(self) return self._name end

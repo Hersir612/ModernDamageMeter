@@ -12,7 +12,6 @@ local saveView, segIndexOf = Selection.saveView, Selection.segIndexOf
 local activeCombat, segmentLabel = Selection.activeCombat, Selection.segmentLabel
 local refreshWindow, setMeterHidden = MDM.Refresh.refreshWindow, MDM.Refresh.setMeterHidden
 local applyOptions = MDM.Settings.applyOptions
-local dndPlaced, meterBox = MDM.Drag.dndPlaced, MDM.Drag.meterBox
 
 -- the current view's top rows to chat (the Details! report). Platform limit: the chat API
 -- is self-only (SendSelfChatMessage is not relayed), so this prints locally.
@@ -122,12 +121,8 @@ function MDM.Actions.toggleFights(view)
 end
 function MDM.Actions.toggleOptions()
 	if (not MDM.options) then return end
-	-- open under the meter's CURRENT box (see meterBox) — until the user drags it somewhere: then it
-	-- opens where it was left, like the breakdown and the fights window
-	if (not dndPlaced(MDM.options.panel)) then
-		local x, y, _, h = meterBox()
-		if (x) then MDM.options.panel:SetPoint("topleft", x, -(y + h + 4)) end
-	end
+	MDM.Popups.closePopups()
+	if (not MDM.options.visible) then MDM.Drag.placeOptions(MDM.options.panel) end
 	MDM.options:Toggle()
 end
 function MDM.Actions.watchToggle()

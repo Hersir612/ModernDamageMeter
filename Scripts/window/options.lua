@@ -4,10 +4,10 @@
 -- toggles are checkboxes — the box and the tick of LibAce's Tetra theme (the "uiicons" group) as
 -- pictures on a transparent hit button, the label beside them, the way a meter row lays its
 -- labels under its hit overlay — or "[x] Label" buttons without the textures; numbers are
--- "- value +" steppers. No new XDB templates, so nothing here can fail to render. Controls are
--- declarative:
+-- "- value +" steppers. Dropdowns use the shared cascade menu. Controls are declarative:
 --   {key, label, kind = "toggle"}                       -- boolean
 --   {key, label, kind = "stepper", min, max, step}      -- number
+--   {key, label, kind = "select", values}              -- zero-based list of captions
 -- Values flow through opts.get(key)/opts.set(key, value); the caller applies/persists.
 
 local MDM = _G.MDM
@@ -34,6 +34,8 @@ function MDM.CreateOptionsWindow(DF, parent, opts)
 		local v = opts.get and opts.get(c.key)
 		if (c.kind == "toggle") then
 			return (v and "[x] " or "[  ] ") .. c.label
+		elseif (c.kind == "select") then
+			return c.values[v]
 		end
 		return c.label .. ": " .. tostring(v)
 	end
@@ -65,6 +67,35 @@ function MDM.CreateOptionsWindow(DF, parent, opts)
 				row.btn = MDM.CreateButton(DF, win.panel, (opts.name or "MDMOptions") .. c.key, flip, width - 12, 16, captionFor(c))
 				row.btn:SetPoint("topleft", win.panel, "topleft", 6, y)
 			end
+			row.btn:Show()
+		elseif (c.kind == "select") then
+			local menu, x = opts.menu, width - 118
+			local function choose(it)
+				if (opts.get(c.key) ~= it.value) then opts.set(c.key, it.value) end
+				win:Refresh()
+			end
+			local function toggle()
+				if (menu:IsOpenFor(row.btn)) then menu:Close(); return end
+				-- Give the dropdown its own place on the Esc stack above options.
+				MDM.Popups.closePopups()
+				local items, current = {}, opts.get(c.key)
+				for value = 0, #c.values do
+					items[value + 1] = {label = c.values[value], value = value, checked = value == current, onClick = choose}
+				end
+				-- LibDnD moves the real panel without changing the wrapper's anchor.
+				local px, py = MDM.Drag.panelBox(win.panel)
+				menu:Open(items, {x = px + x, y = py - y, w = 112, h = 16}, row.btn)
+				win._selectOwner = row.btn
+			end
+			row.label = DF:CreateLabel(win.panel, c.label, (opts.name or "O") .. "L" .. i, x - 10, 16)
+			row.label:SetPoint("topleft", win.panel, "topleft", 6, y)
+			row.label:Show()
+			row.btn = MDM.CreateButton(DF, win.panel, (opts.name or "MDMOptions") .. c.key, toggle, 112, 16, captionFor(c))
+			row.btn:SetPoint("topleft", win.panel, "topleft", x, y)
+			row.btn:SetScript("OnEnter", function(btn, params)
+				if (menu:IsOpenFor(btn)) then menu:Hover(btn, params and params.active) end
+			end)
+			if (iconic) then MDM.IconOn(DF, row.btn, "ArrowRight", "right", -2) end
 			row.btn:Show()
 		else   -- stepper
 			local function bump(d)
@@ -102,8 +133,8 @@ function MDM.CreateOptionsWindow(DF, parent, opts)
 				if (v) then row.tick:Show() else row.tick:Hide() end
 			else
 				local cap = captionFor(row.control)
-				if (row.btn) then row.btn:SetText(cap) end
-				if (row.label) then row.label:SetText(cap) end
+				local target = row.btn or row.label
+				target:SetText(cap)
 			end
 		end
 	end
@@ -117,6 +148,7 @@ function MDM.CreateOptionsWindow(DF, parent, opts)
 	-- fromEsc=true: the Esc CLOSE handler already popped our stack entry, so do NOT EscPop again —
 	-- an unbalanced Notify zombie-bans the addon's Esc until a full client restart
 	function win:Close(fromEsc)
+		if (self._selectOwner and opts.menu:IsOpenFor(self._selectOwner)) then opts.menu:Close() end
 		self.panel:Hide()
 		self.visible = false
 		MDM.EscDisarm(self, "_esc", fromEsc)

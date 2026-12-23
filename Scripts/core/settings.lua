@@ -26,6 +26,8 @@ local OPTIONS = {
 	{key = "valorSplit",   cfg = "optValorSplit",   default = false, kind = "toggle",  label = "OPT_VALOR"},
 	-- the 3 Hz chain fills the rows in sight, the rest once a second (window.lua list:Render)
 	{key = "tieredRedraw", cfg = "optTieredRedraw", default = true,  kind = "toggle",  label = "OPT_TIERED"},
+	{key = "outline",      cfg = "optOutline",      default = 2,     kind = "select",  label = "OPT_OUTLINE",
+		values = {[0] = "OPT_OUTLINE_NONE", "OPT_OUTLINE_THIN", "OPT_OUTLINE_THICK"}},
 }
 MDM.OPTIONS = OPTIONS
 
@@ -43,6 +45,8 @@ local function loadOptions()
 		local v = cfg[o.cfg]
 		if (o.kind == "toggle") then
 			if (v ~= nil) then opt[o.key] = v end
+		elseif (o.kind == "select") then
+			opt[o.key] = o.values[v] and v or o.default
 		else
 			opt[o.key] = v or opt[o.key]
 		end
@@ -77,6 +81,11 @@ local function optionControls()
 	local out = {}
 	for i, o in ipairs(OPTIONS) do
 		out[i] = {key = o.key, label = L[o.label], kind = o.kind, min = o.min, max = o.max}
+		if (o.values) then
+			local values = {}
+			for value, label in pairs(o.values) do values[value] = L[label] end
+			out[i].values = values
+		end
 	end
 	return out
 end
@@ -85,7 +94,10 @@ local function applyOptions()
 		MDM.window.showRank = MDM._opt.rank
 		MDM.window.showMe = MDM._opt.showMe
 		MDM.window.tiered = MDM._opt.tieredRedraw and true or false
+		MDM.window:SetRowOutline(MDM._opt.outline)
 	end
+	if (MDM.breakdown) then MDM.breakdown:SetRowOutline(MDM._opt.outline) end
+	if (MDM.fights) then MDM.fights:SetRowOutline(MDM._opt.outline) end
 	-- the Valor split: the parser writes the shares from now on, the window draws them (window.lua)
 	MDM.valorSplit = MDM._opt.valorSplit and true or false
 	if (MDM.parser) then

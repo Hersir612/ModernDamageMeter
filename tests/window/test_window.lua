@@ -337,12 +337,18 @@ do
 	w:Refresh()
 	eq("off: the fifth row is the fifth player", ui.name(w, 5), "5. P5")
 	eq("off: no row of its own", ui.pin(w), nil)
+	w:SetRowOutline(2)
 	w.showMe = true
 	w:Refresh()
 	local pin = ui.pin(w)
 	local top = ui.place(w.panel).posY + w.rowTop   -- where the rows start on screen
 	eq("on: a row of its own, the player with the rank it earned", pin and pin._nameLabel:GetText(), "8. P8")
 	eq("...shown", ui.shown(pin), true)
+	eq("new pin inherits thick outline", pin._nameLabel:GetReal()._format, ui.row(w, 1)._nameLabel:GetReal()._format)
+	w:SetRowOutline(1)
+	eq("pinned name changes immediately", pin._nameLabel:GetReal()._format:match('outline="(%d)"'), "1")
+	eq("pinned value changes too", pin._valueLabel:GetReal()._format:match('outline="(%d)"'), "1")
+	eq("the pin keeps its name", pin._nameLabel:GetReal()._vals.text.ws, "8. P8")
 	eq("...over the last row in sight", ui.place(pin).posY, top + 4 * 19)
 	eq("...the rows under it are untouched", ui.name(w, 5), "5. P5")
 	eq("...and so is the player's own place", ui.name(w, 8), "8. P8")
@@ -371,6 +377,108 @@ do
 end
 
 --------------------------------------------------------------------------------
+print("== a detached row returns with the current outline ==")
+do
+	local w = meter("Outline")
+	local a, b = {name = "A", value = 2}, {name = "B", value = 1}
+	w:SetRowOutline(2)
+	w:Render({a, b})
+	local row = ui.row(w, 2)
+	eq("name on the left", row._nameLabel:GetReal()._format:match('alignx="(%a+)"'), "left")
+	eq("value on the right", row._valueLabel:GetReal()._format:match('alignx="(%a+)"'), "right")
+	eq("header uses its template", w.header:GetReal()._format, nil)
+	w:Render({a})
+	w:SetRowOutline(0)
+	w:Render({a, b})
+	eq("pooled row", ui.row(w, 2), row)
+	eq("no outline after the row returns", row._nameLabel:GetReal()._format:find("outline"), nil)
+	eq("reused row retains its name", row._nameLabel:GetReal()._vals.text.ws, "B")
+	eq("reused row retains its value", row._valueLabel:GetReal()._vals.text.ws, row._valueLabel:GetText())
+	ui.dispose(w)
+end
+
+print("== a fifth list waits for a static container ==")
+do
+	-- The main meter above already owns one of the four containers.
+	local one, two, three, waiting = meter("One"), meter("Two"), meter("Three"), meter("Waiting")
+	waiting.redrawGate = true
+	waiting:SetCombat(combat)
+	waiting:SetMode(MDM.attributes.damage, 1)
+	waiting:SetRowOutline(2)
+	waiting:Refresh()
+	eq("no static container available", waiting.scroll:GetReal(), nil)
+	eq("no missing row counted as drawn", waiting.shownCount, 0)
+	waiting:SetRowOutline(1)
+	ui.dispose(three)
+	waiting:Refresh()
+	local row = ui.row(waiting, 1)
+	eq("the same fight renders when a slot is freed", row._nameLabel:GetReal()._vals.text.ws, "1. Hero")
+	eq("the latest selection applies", row._valueLabel:GetReal()._format:match('outline="(%d)"'), "1")
+	ui.dispose(waiting); ui.dispose(two); ui.dispose(one)
+end
+
+print("== one unavailable label leaves the other column intact ==")
+do
+	local w = meter("MissingLabel")
+	local c = MDM:NewCombat(false)
+	c:SetStartTime(0)
+	local a = c:DamageContainer():GetOrCreateActor(11, "Name", nil, true)
+	a.total, a.grupo = 33, true
+	c:SetEndTime(1)
+	w.redrawGate = true
+	w:SetCombat(c)
+	w:SetMode(MDM.attributes.damage, 1)
+	local resolve = DF.Backend.TemplateDesc
+	function DF.Backend:TemplateDesc(kind)
+		if (kind ~= "labelr") then return resolve(self, kind) end
+	end
+	w:SetRowOutline(2)
+	w:Refresh()
+	local row = ui.row(w, 1)
+	eq("no native value label", row._valueLabel:GetReal(), nil)
+	eq("an incomplete row has no applied outline", row._outline, nil)
+	eq("the wrapper still holds the amount", row._valueLabel:GetText(), "33 (33)")
+	w:SetRowOutline(1)
+	eq("the available label keeps its text", row._nameLabel:GetReal()._vals.text.ws, "1. Name")
+	eq("the available label gets the new outline", row._nameLabel:GetReal()._format:match('outline="(%d)"'), "1")
+	DF.Backend.TemplateDesc = resolve
+	boot.mock.resetCalls()
+	w:Refresh()
+	eq("only the late label gets formatted", boot.mock.calls.SetFormat, 1)
+	eq("the late label shows the amount", row._valueLabel:GetReal()._vals.text.ws, "33 (33)")
+	eq("the late label has the current outline", row._valueLabel:GetReal()._format:match('outline="(%d)"'), "1")
+	eq("the recovered fight is cached again", w._drawnCombat, c)
+	ui.dispose(w)
+end
+
+print("== a plain row retries missing labels without a setting change ==")
+for _, missing in ipairs({"label", "labelr", "both"}) do
+	local w = meter("Plain" .. missing)
+	w.redrawGate = true
+	w:SetCombat(combat)
+	w:SetMode(MDM.attributes.damage, 1)
+	w:SetRowOutline(0)
+	local resolve = DF.Backend.TemplateDesc
+	function DF.Backend:TemplateDesc(kind)
+		if ((kind == "label" or kind == "labelr") and (kind == missing or missing == "both")) then return nil end
+		return resolve(self, kind)
+	end
+	w:Refresh()
+	DF.Backend.TemplateDesc = resolve
+	local row = ui.row(w, 1)
+	eq("missing name " .. missing, row._nameLabel:GetReal() == nil, missing ~= "labelr")
+	eq("missing value " .. missing, row._valueLabel:GetReal() == nil, missing ~= "label")
+	eq("incomplete fight stays uncached", w._drawnCombat, nil)
+	boot.mock.resetCalls()
+	w:Refresh()
+	eq("plain name restored", row._nameLabel:GetReal()._vals.text.ws, "1. Hero")
+	eq("plain amount restored", row._valueLabel:GetReal()._vals.text.ws, row._valueLabel:GetText())
+	eq("no format writes for the default template", boot.mock.calls.SetFormat or 0, 0)
+	eq("plain row now complete", row._outline, 0)
+	eq("plain fight cached after recovery", w._drawnCombat, combat)
+	ui.dispose(w)
+end
+
 print("== the meter is built without reading an option ==")
 -- Init builds its windows before it reads the saved options (setup); an option read at build time
 -- would see the default, whatever the player saved (the meter did so with the old `scroll`)

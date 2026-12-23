@@ -421,7 +421,41 @@ eq("switched off, it reaches the window", MDM.window.showMe, false)
 eq("...and is noted for the next write", MDM._cfgMain.optShowMe, false)
 ui.press(MDM.options._rows[10].btn)
 eq("and on again", MDM.window.showMe, true)
+do
+	local button = MDM.options._rows[13].btn
+	local dropdown = MDM.menu.levels[1]
+	local sample = {{name = "Hero", value = 700, right = "700"}}
+	MDM.fights:Render(sample)
+	MDM.breakdown:Render(sample)
+	local function checkBars(level)
+		for _, list in ipairs({MDM.window, MDM.fights, MDM.breakdown}) do
+			local bar = ui.row(list, 1)
+			for _, label in ipairs({bar._nameLabel, bar._valueLabel}) do
+				local real = label:GetReal()
+				eq("outline on " .. real._name, tonumber(real._format:match('outline="(%d)"')) or 0, level)
+				eq("still readable " .. real._name, real._vals.text.ws, label:GetText())
+			end
+		end
+	end
+	checkBars(2)
+	eq("dropdown caption", ui.text(button), L.OPT_OUTLINE_THICK)
+	ui.press(button)
+	eq("outline list above options", dropdown.panel:GetReal()._priority > MDM.options.panel:GetReal()._priority, true)
+	eq("current outline marked", dropdown.items[3].checked, true)
+	FIRE("SCRIPT_ESCSEQUENCE_CLOSE", {rank = 6})
+	eq("Esc leaves options open", MDM.options.visible and not MDM.menu.visible, true)
+	for _, v in ipairs({1, 0, 2}) do
+		ui.press(button)
+		ui.press(dropdown.rows[v + 1])
+		eq("outline option saved", MDM._cfgMain.optOutline, v)
+		eq("choice closes dropdown", MDM.menu.visible, false)
+		eq("choice updates caption", ui.text(button), dropdown.items[v + 1].label)
+		checkBars(v)
+	end
+	ui.press(button)
+end
 ui.press(MDM.options.closeBtn)
+eq("closing options dismisses its dropdown", MDM.menu.visible, false)
 eq("options closed", MDM.options.visible, false)
 MDM.Popups.openSwitchGrid("modes")
 eq("the grid is open before selecting options", MDM.switch.visible, true)
@@ -432,6 +466,30 @@ eq("a second click closes options", MDM.options.visible, false)
 ui.press(HB.options)
 FIRE("SCRIPT_ESCSEQUENCE_CLOSE", {rank = 6})
 eq("Esc closes options", MDM.options.visible, false)
+
+print("== the outline dropdown shares the popup and Esc stack ==")
+do
+	local button = MDM.options._rows[13].btn
+	ui.press(HB.mode)
+	FIRE("EVENT_UNKNOWN_SLASH_COMMAND", {text = "/mdm options"})
+	eq("slash options retires the old menu", MDM.options.visible and not MDM.menu.visible, true)
+	ui.press(button)
+	FIRE("SCRIPT_ESCSEQUENCE_CLOSE", {rank = 6})
+	eq("Esc closes only the new menu", MDM.options.visible and not MDM.menu.visible, true)
+	ui.press(HB.mode)
+	eq("a header menu opened over options", MDM.menu:IsOpenFor(HB.mode), true)
+	ui.press(button)
+	eq("dropdown replaces another owner", MDM.menu:IsOpenFor(button), true)
+	ui.press(button)
+	eq("same button closes the dropdown", not MDM.menu.visible and MDM.options.visible, true)
+	MDM.Popups.openSwitchGrid("modes")
+	ui.press(button)
+	eq("dropdown replaces the grid", MDM.menu:IsOpenFor(button) and not MDM.switch.visible, true)
+	FIRE("SCRIPT_ESCSEQUENCE_CLOSE", {rank = 6})
+	eq("first Esc leaves options", not MDM.menu.visible and MDM.options.visible, true)
+	FIRE("SCRIPT_ESCSEQUENCE_CLOSE", {rank = 6})
+	eq("next Esc closes options", MDM.options.visible, false)
+end
 
 print("== buff events feed the Buffs tab data ==")
 FIRE("EVENT_OBJECT_BUFF_ADDED", {objectId = 1, buffId = 7, buffName = {ws = "Might"}})
@@ -571,12 +629,43 @@ do
 		MDM.Actions.toggleOptions()
 		eq("options never dragged: under the meter", at(MDM.options.panel).x, BOX.posX)
 		MDM.options:Close()
+		local getScreen = common.GetPosConverterParams
+		local screen = {fullVirtualSizeX = 1920, fullVirtualSizeY = 1080}
+		common.GetPosConverterParams = function() return screen end
+		local panel = MDM.options.panel
+		local w, h = ui.width(panel), ui.height(panel)
+		BOX.posX, BOX.posY = 1800, 620
+		MDM.Actions.toggleOptions()
+		eq("near the bottom: opens above", ui.place(panel).posY, BOX.posY - h - 4)
+		eq("near the right: shifts left", ui.place(panel).posX, 1920 - w)
+		MDM.options:Close()
+		BOX.posX, BOX.posY = -8, 100
+		MDM.Actions.toggleOptions()
+		eq("left edge stays on screen", ui.place(panel).posX, 0)
+		eq("room below: stays below", ui.place(panel).posY, BOX.posY + BOX.sizeY + 4)
+		MDM.options:Close()
 		cfg["DnD:MDMOptions"] = {posX = 10, posY = 20}
 		MDM.options.panel:ClearAllPoints()
 		MDM.Actions.toggleOptions()
 		eq("options dragged: opens where it was left", ui.point(MDM.options.panel, "topleft"), nil)
 		eq("...and opens", MDM.options.visible, true)
 		MDM.options:Close()
+		local saved = {posX = 1750, posY = 1080 - (h - 20)}
+		cfg["DnD:MDMOptions"] = saved
+		local real = panel:GetReal()
+		real._placement = {posX = saved.posX, posY = saved.posY, sizeX = w, sizeY = h}
+		MDM.Actions.toggleOptions()
+		eq("saved x fitted to screen", ui.place(panel).posX, 1920 - w)
+		eq("saved y fitted to taller window", ui.place(panel).posY, 1080 - h)
+		eq("saved x unchanged", saved.posX, 1750)
+		eq("saved y unchanged", saved.posY, 1080 - (h - 20))
+		MDM.options:Close()
+		screen.fullVirtualSizeX, screen.fullVirtualSizeY = 2560, 1440
+		MDM.Actions.toggleOptions()
+		eq("saved x restored on larger screen", ui.place(panel).posX, saved.posX)
+		eq("saved y restored on larger screen", ui.place(panel).posY, saved.posY)
+		MDM.options:Close()
+		common.GetPosConverterParams = getScreen
 		rawset(_G, "DnD", savedDnD); rawset(_G, "GetConfig", savedGet)
 	end
 

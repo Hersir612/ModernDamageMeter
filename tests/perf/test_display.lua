@@ -47,6 +47,7 @@ MDM.GetOrderNumber = function() return 0 end
 MDM.ClassIcon = function(classe) return "icon:" .. classe end   -- the meter rows carry a class icon
 
 backend:SetHost(mock.newHost())
+require("tests.boot").mockTextFormat(backend.host, mock)
 backend:RegisterReactions()
 backend:EnableTick()
 
@@ -148,6 +149,7 @@ local function instructionsOf(fn, ...)
 	return n
 end
 local win = MDM.CreateMeterWindow(DF, nil, {name = "MDM", rows = 10, width = 240, rowHeight = 18})
+win:SetRowOutline(2)
 win.panel:SetPoint("topleft", 40, -220)
 backend:Open(win.panel)
 win:SetCombat(combat)
@@ -161,6 +163,9 @@ print("== the first draw: 50 rows built ==")
 print("  · " .. mock.callsTotal() .. " engine calls, " .. get("CreateWidgetByDesc") .. " free widgets + "
 	.. get("CreateChildByDesc") .. " children")
 eq("rows on screen", win.shownCount, N)
+eq("first draw formats both columns once", get("SetFormat"), N * 2)
+eq("first draw writes each label and the header once", get("SetVal"), N * 2 + 1)
+eq("only two format strings for the whole list", get("ToWString"), N * 2 + 3)
 local fp0 = footprint(win)
 
 --------------------------------------------------------------------------------
@@ -186,6 +191,7 @@ do
 	budget("D1: engine calls per redraw", mock.callsTotal() / 10, 41)                  -- Ф0: 130 → DF v2: 129 → DF v3a: 40.3
 	budget("D1: SetPlacementPlain per redraw", get("SetPlacementPlain") / 10, 5)       -- Ф0: 93 (every fill, 43 of them twice: SetMinMaxValues moved it, then SetValue again) → DF v3a: 4.5 (once, and only the fills that moved a whole pixel)
 	budget("D1: SetVal per redraw", get("SetVal") / 10, 18)                            -- Ф0: 17.4 (the values whose short form changed, and the header)
+	eq("D1: no repeated format writes", get("SetFormat"), 0)
 	budget("D1: Show per redraw", get("Show") / 10, 0)                                 -- Ф0: 1 (the scrollbar, unchanged or not) → DF v2: 0 (on change only)
 	budget("D1: GetPlacementPlain per redraw", get("GetPlacementPlain") / 10, 0)       -- Ф0: 1 (syncToPanel asked the panel where it was, every draw) → Ф5: 0 (only after something could have moved it)
 	local g = growth(fp0, footprint(win), 10)
@@ -310,12 +316,17 @@ end
 --------------------------------------------------------------------------------
 -- the breakdown window, as Init builds it
 --------------------------------------------------------------------------------
-local bd = MDM.CreateBreakdownWindow(DF, nil, {name = "MDMBreakdown", rows = 10, width = 340,
-	spellName = function(id) return "spell " .. tostring(id) end, spellIcon = function(id) return "icon:" .. tostring(id) end})
-bd.panel:SetPoint("topleft", 310, -220)
-backend:Open(bd.panel)
-bd:SetCombat(combat)
-bd:SetActor(actors[1])
+local function breakdown(name, outline)
+	local window = MDM.CreateBreakdownWindow(DF, nil, {name = name, rows = 10, width = 340,
+		spellName = function(id) return "spell " .. tostring(id) end, spellIcon = function(id) return "icon:" .. tostring(id) end})
+	window:SetRowOutline(outline)
+	window.panel:SetPoint("topleft", 310, -220)
+	backend:Open(window.panel)
+	window:SetCombat(combat)
+	window:SetActor(actors[1])
+	return window
+end
+local bd = breakdown("MDMBreakdown", 2)
 
 print("== D5: the breakdown's Graph tab redrawn — 10 draws ==")
 do
@@ -339,14 +350,26 @@ do
 		local sp = a.spells:GetOrCreateSpell(2000 + s, true)
 		sp.total = s * 100 / 2; sp.counter = s
 	end
-	bd:SetActor(a)
-	bd:SetBreakdownMode("spells")
-	mock.resetCalls()
-	bd:Refresh()
-	budget("D6: rows built for 120 spells", get("CreateWidgetByDesc"), 50)             -- Ф0: 120 (no cap: a row per spell) → Ф4: 50 (the window's row cap)
-	budget("D6: engine calls for the first draw", mock.callsTotal(), 1700)              -- Ф0: 4002 → Ф4: 1692
-	eq("D6: the window shows the cap", bd.shownCount, MDM.METER_ROWS_MAX)
+	local function firstDraw(window, mode, formats)
+		window:SetActor(a)
+		window:SetBreakdownMode("spells")
+		mock.resetCalls()
+		window:Refresh()
+		budget("D6: rows built for 120 spells " .. mode, get("CreateWidgetByDesc"), 50)
+		budget("D6: engine calls for the first draw " .. mode, mock.callsTotal(), 1700)
+		eq("D6: the window shows the cap " .. mode, window.shownCount, MDM.METER_ROWS_MAX)
+		eq("D6: format writes " .. mode, get("SetFormat"), formats)
+		eq("D6: one write per label plus header " .. mode, get("SetVal"), 101)
+		eq("D6: cached formats " .. mode, get("ToWString"), 101)
+	end
+	firstDraw(bd, "with thick outline", 100)
 	bd:SetActor(actors[1])
+	local plain = breakdown("MDMPlain", 0)
+	plain:SetBreakdownMode("graph")
+	plain:Refresh()
+	firstDraw(plain, "without outline", 0)
+	backend:Destroy(plain.scroll)
+	backend:Destroy(plain.panel)
 end
 
 --------------------------------------------------------------------------------

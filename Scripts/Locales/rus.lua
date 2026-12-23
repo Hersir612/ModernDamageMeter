@@ -193,6 +193,10 @@ Locales.rus = {
 	OPT_SHOWME       = "Всегда показывать себя",
 	OPT_VALOR        = "Доблесть: делить урон",
 	OPT_TIERED       = "Ярусная перерисовка",
+	OPT_OUTLINE      = "Обводка",
+	OPT_OUTLINE_NONE = "Нет",
+	OPT_OUTLINE_THIN = "Тонкая",
+	OPT_OUTLINE_THICK = "Толстая",
 
 	-- the Valor split (the support buff, as the client names it; the tooltip block)
 	BUFF_VALOR       = "Доблесть",

@@ -22,7 +22,7 @@ end
 
 print("== the defaults ==")
 local want = {rank = true, reportN = 5, histMax = 10, persistN = 5, recapSec = 8, deathChat = false, deathScreen = false,
-	tipFull = false, menuHover = false, showMe = true, valorSplit = false, tieredRedraw = true}
+	tipFull = false, menuHover = false, showMe = true, valorSplit = false, tieredRedraw = true, outline = 2}
 local n = 0
 for k, v in pairs(want) do
 	n = n + 1
@@ -34,8 +34,8 @@ eq("no option beyond those", seen, n)
 
 print("== the window's rows: the list, in its order ==")
 local order = {"rank", "reportN", "histMax", "persistN", "recapSec", "deathChat", "deathScreen", "tipFull",
-	"menuHover", "showMe", "valorSplit", "tieredRedraw"}
-eq("twelve options", #MDM.OPTIONS, #order)
+	"menuHover", "showMe", "valorSplit", "tieredRedraw", "outline"}
+eq("all options", #MDM.OPTIONS, #order)
 local got = {}
 for i, o in ipairs(MDM.OPTIONS) do got[i] = o.key end
 eq("in the order the tests address them by", table.concat(got, ","), table.concat(order, ","))
@@ -47,6 +47,8 @@ eq("a control per option", #controls, #order)
 eq("a toggle row", controls[1].key .. "/" .. controls[1].kind .. "/" .. controls[1].label, "rank/toggle/" .. L.OPT_RANK)
 eq("a stepper row with its range", controls[3].kind .. " " .. controls[3].min .. ".." .. controls[3].max, "stepper 2..25")
 eq("labels in the client's language", controls[11].label, L.OPT_VALOR)
+eq("outline selector", controls[13].kind, "select")
+eq("zero is a named choice", controls[13].values[0], L.OPT_OUTLINE_NONE)
 
 print("== the load: what was saved, else the default ==")
 MDM._cfgMain = {optRank = false, optReportN = 7, optShowMe = false, optTieredRedraw = false, optRecapSec = 12}
@@ -57,6 +59,17 @@ eq("a stepper saved", MDM._opt.reportN, 7)
 eq("...another", MDM._opt.recapSec, 12)
 eq("a stepper never saved keeps its default", MDM._opt.histMax, 10)
 eq("a toggle never saved keeps its default", MDM._opt.deathChat, false)
+eq("thick outline on upgrade", MDM._opt.outline, 2)
+for _, bad in ipairs({-1, 3, 0.5, "1", false}) do
+	MDM._cfgMain.optOutline = bad
+	MDM.Settings.loadOptions()
+	eq("invalid outline falls back to thick", MDM._opt.outline, 2)
+end
+for v = 2, 0, -1 do
+	MDM._cfgMain.optOutline = v
+	MDM.Settings.loadOptions()
+	eq("load outline " .. v, MDM._opt.outline, v)
+end
 
 print("== the save: every optX key, the main section marked ==")
 MDM._cfgMain = {}
@@ -65,8 +78,9 @@ MDM.Settings.saveOptions()
 local keys = {}
 for k in pairs(MDM._cfgMain) do keys[#keys + 1] = k end
 table.sort(keys)
-eq("the twelve keys", table.concat(keys, ","),
-	"optDeathChat,optDeathScreen,optHistMax,optMenuHover,optPersistN,optRank,optRecapSec,optReportN,optShowMe,optTieredRedraw,optTipFull,optValorSplit")
+eq("the saved keys", table.concat(keys, ","),
+	"optDeathChat,optDeathScreen,optHistMax,optMenuHover,optOutline,optPersistN,optRank,optRecapSec,optReportN,optShowMe,optTieredRedraw,optTipFull,optValorSplit")
+eq("save no outline", MDM._cfgMain.optOutline, 0)
 eq("with the values", MDM._cfgMain.optPersistN .. "/" .. tostring(MDM._cfgMain.optRank), "3/false")
 eq("the main section is marked for the quiet write", marked.main, true)
 

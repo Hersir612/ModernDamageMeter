@@ -133,6 +133,48 @@ local function rowLabel(e)
 end
 local function entryRightText(e, _) return e.right or "" end
 
+-- Match DFText / DFValue (scripts/gen-formats.sh). Only bar labels override their
+-- format. Other labels, including headers and tips, keep the shared XDB templates.
+local rowFormats = {}
+local function rowFormat(align, outline)
+	local formats = rowFormats[outline]
+	if (not formats) then formats = {}; rowFormats[outline] = formats end
+	if (not formats[align]) then
+		local attr = outline > 0 and (' outline="' .. outline .. '"') or ""
+		formats[align] = userMods.ToWString('<body alignx="' .. align ..
+			'" aligny="middle" shadow="1" fontsize="13" color="0xffe0e0e0"' .. attr .. '><r name="text"/></body>')
+	end
+	return formats[align]
+end
+
+local function formatLabel(label, align, outline, text)
+	local real = label:GetReal()
+	if (not real) then
+		-- Once the bar exists, pushing it again does not recreate missing children.
+		label:Show()
+		real = label:GetReal()
+		label._outline = nil
+	end
+	if (not real) then
+		if (text) then label:SetText(text) end   -- DF can still buffer the text
+		return false
+	end
+	if ((label._outline or 0) == outline) then
+		if (text) then label:SetText(text) end
+		return true
+	end
+	real:SetFormat(rowFormat(align, outline))
+	label._outline = outline
+	local old = label:GetText()
+	if (text and text ~= old) then
+		label:SetText(text)
+	elseif (old) then
+		-- SetFormat can clear the substitution. DF skips a SetText of the same string.
+		real:SetVal("text", userMods.ToWString(old))
+	end
+	return true
+end
+
 -- fallback per-row palette (used when the actor has no resolved class, e.g. enemies/headless)
 local ROW_COLORS = {
 	{0.80, 0.20, 0.20}, {0.20, 0.60, 0.85}, {0.30, 0.75, 0.30},
@@ -197,7 +239,7 @@ function MDM.CreateBarList(DF, parent, opts)
 	local hasIcons = opts.icons and true or false
 	local ICON = opts.iconSize or 14
 	local NAME_X = hasIcons and (4 + ICON + 3) or 4
-	local function nameW(w) return w - VAL_W - 12 - NAME_X end   -- name right edge pinned (w-VAL_W-12)
+	local NAME_INSET = NAME_X + VAL_W + 12   -- space outside the name column, constant across resizes
 	local rowTop = (hasHeader and (rowHeight + 4) or 2) + topPad
 
 	local list = {DF = DF, shownCount = 0, rowHeight = rowHeight, width = width, visibleRows = visibleRows}
@@ -232,6 +274,26 @@ function MDM.CreateBarList(DF, parent, opts)
 	local rowAreaH = visibleRows * (rowHeight + 1)
 	list.visibleRows = visibleRows
 	local valueText = opts.valueText or entryRightText
+	local rowOutline = 0
+
+	-- A closed fight (meter/breakdown) or a comparison normally skips identical
+	-- draws. Let it retry after a container or a text template becomes available.
+	local function retryDraw()
+		list._drawnCombat, list._cmpA = nil, nil
+	end
+
+	-- A newly pushed row needs the text of its entry. An option change just
+	-- restyles what's on screen, even for an unchanged fight that skips redraws.
+	local function formatBar(bar, entry)
+		if (not bar) then return end
+		-- A fresh bar already carries the default (0), even when a template
+		-- failed to materialise. Only skip it if both labels actually exist.
+		if (bar._outline == rowOutline and bar._nameLabel:GetReal() and bar._valueLabel:GetReal()) then return end
+		local left = formatLabel(bar._nameLabel, "left", rowOutline, entry and rowLabel(entry))
+		local right = formatLabel(bar._valueLabel, "right", rowOutline, entry and valueText(entry, list._rateDivisor))
+		bar._outline = left and right and rowOutline or nil
+		if (not bar._outline) then retryDraw() end
+	end
 
 	local function fillRow(bar, e, idx)
 		bar._entry, bar._index = e, idx
@@ -240,8 +302,14 @@ function MDM.CreateBarList(DF, parent, opts)
 		bar:SetMinMaxAndValue(0, list._topValue or e.value or 0, e.value or 0, e.own)
 		local c = e.color or classColorFor(e.classe) or ROW_COLORS[((idx - 1) % #ROW_COLORS) + 1]
 		bar:SetStatusBarColor(c[1], c[2], c[3], 1)
-		bar._nameLabel:SetText(rowLabel(e))
-		bar._valueLabel:SetText(valueText(e, list._rateDivisor))
+		-- DF calls fill before PushRow. If the format will change, write text
+		-- once after the labels materialise, in formatBar below SetData.
+		if (bar._outline == rowOutline) then
+			bar._nameLabel:SetText(rowLabel(e))
+			bar._valueLabel:SetText(valueText(e, list._rateDivisor))
+		elseif (not bar._outline) then
+			formatBar(bar, e)   -- a native label was unavailable last time
+		end
 		-- left icon slot (meter: the actor's class icon): show it when the entry carries a texture
 		if (bar._icon) then
 			if (e.icon) then bar._icon:SetTexture(e.icon); bar._icon:Show() else bar._icon:Hide() end
@@ -259,16 +327,19 @@ function MDM.CreateBarList(DF, parent, opts)
 	local function rightClickRow(button, params) list:_rclickBar(button._bar, params) end
 
 	local function buildBar(sb, rowName)
-			local bar = DF:CreateBar(sb, rowName, list.width - 4, rowHeight)
+			local w = list.width
+			local bar = DF:CreateBar(sb, rowName, w - 4, rowHeight)
 			-- class-icon slot at the row's left (opt-in opts.icons), name shifted right of it
 			local icon = (hasIcons and DF.CreatePicture) and DF:CreatePicture(bar, ICON, ICON) or nil
 			if (icon) then icon:SetPoint("topleft", bar, "topleft", 3, -math.floor((rowHeight - ICON) / 2)) end
-			local nameLabel = DF:CreateLabel(bar, "", rowName .. "N", nameW(list.width), rowHeight)
+			-- The labels already have distinct template names under their own bar
+			-- (DFLabel and DFLabelRight). Only the hit target is addressed by name.
+			local nameLabel = DF:CreateLabel(bar, nil, nil, w - NAME_INSET, rowHeight)
 			nameLabel:SetPoint("topleft", bar, "topleft", NAME_X, -1)
-			local valueLabel = (DF.CreateLabelR and DF:CreateLabelR(bar, "", rowName .. "V", VAL_W, rowHeight))
-				or DF:CreateLabel(bar, "", rowName .. "V", VAL_W, rowHeight)
-			valueLabel:SetPoint("topleft", bar, "topleft", list.width - 8 - VAL_W, -1)
-			local hit = DF:CreateButton(bar, clickRow, list.width - 4, rowHeight, nil, nil, nil, nil, nil, rowName .. "Hit")
+			local valueLabel = (DF.CreateLabelR and DF:CreateLabelR(bar, nil, nil, VAL_W, rowHeight))
+				or DF:CreateLabel(bar, nil, rowName .. "V", VAL_W, rowHeight)
+			valueLabel:SetPoint("topleft", bar, "topleft", w - 8 - VAL_W, -1)
+			local hit = DF:CreateButton(bar, clickRow, w - 4, rowHeight, nil, nil, nil, nil, nil, rowName .. "Hit")
 			hit._bar = bar
 			hit:SetPoint("topleft", bar, "topleft", 0, 0)
 			hit:SetScript("OnEnter", hoverRow)
@@ -277,6 +348,7 @@ function MDM.CreateBarList(DF, parent, opts)
 			-- into the container (Show() on the bar itself would materialise it non-free; PushRow
 			-- reveals the bar). The bar's fill is already Show()'d by CreateBar.
 			nameLabel:Show(); valueLabel:Show(); hit:Show()
+			bar._outline = 0   -- the template format
 			bar._nameLabel, bar._valueLabel, bar._hit, bar._icon = nameLabel, valueLabel, hit, icon
 			return bar
 	end
@@ -313,6 +385,14 @@ function MDM.CreateBarList(DF, parent, opts)
 	-- so the row it covers is one wheel notch away. Built on first use. Like the container it is
 	-- a host child, glued to the panel by hand, and sits above the container.
 	local pin, pinShown, pinX, pinY, pinW = nil, false, nil, nil, nil
+	-- An unchanged fight can skip the entire redraw. Update the existing widgets
+	-- directly, including rows outside the viewport and the separate pinned bar.
+	function list:SetRowOutline(outline)
+		if (rowOutline == outline or not self.scroll.GetReal) then return end
+		rowOutline = outline
+		for i = 1, self.shownCount do formatBar(self.scroll:GetRow(i)) end
+		if (pin) then formatBar(pin) end
+	end
 	local resizeRow   -- defined below, with Resize
 	local function hidePin()
 		if (pin and pinShown) then pinShown = false; pin:Hide() end
@@ -350,6 +430,7 @@ function MDM.CreateBarList(DF, parent, opts)
 			pin = buildBar(nil, name .. "Pin")
 			pin:SetBackgroundColor(0.10, 0.10, 0.11, 1)   -- opaque: the row under it must not show through
 			DF.Backend:Open(pin)
+			formatBar(pin)
 			local r = pin.GetReal and pin:GetReal()
 			if (r and r.SetPriority) then r:SetPriority(opts.pinPriority or 55) end   -- above the container (50)
 			pinShown, pinW = true, list.width
@@ -446,8 +527,8 @@ function MDM.CreateBarList(DF, parent, opts)
 	-- A raid of twenty-five in a ten-row window used to refill twenty-five rows three times a second.
 	function list:Render(entries, topValue, quick)
 		self._topValue = topValue or (entries[1] and entries[1].value) or 0
-		local n = #entries
-		if (n ~= self.shownCount) then list._firstSeen = nil end   -- a count change re-arranges the container: ask where it stands
+		local n, previous = #entries, self.shownCount
+		if (n ~= previous) then list._firstSeen = nil end   -- a count change re-arranges the container: ask where it stands
 		self.shownCount = n
 		local sb = self.scroll
 		if (quick and self.tiered and sb.FlushStale and n > self.visibleRows) then
@@ -456,6 +537,21 @@ function MDM.CreateBarList(DF, parent, opts)
 			sb:SetData(entries, math.max(1, first - 2), first + self.visibleRows + 1)
 		else
 			sb:SetData(entries)
+		end
+		-- DF creates the real labels after fillRow, when pushing each row. This
+		-- also catches pooled rows that were detached during an outline change.
+		if (n > previous and sb.GetReal) then
+			for i = previous + 1, n do
+				local bar = sb:GetRow(i)
+				-- The static container pool can be exhausted. Retry the missing
+				-- rows on the next draw, even if the entry count hasn't changed.
+				if (not bar) then
+					self.shownCount = i - 1
+					retryDraw()
+					break
+				end
+				formatBar(bar, entries[i])
+			end
 		end
 		syncToPanel()   -- the panel may have been dragged/hidden since the last draw
 	end
@@ -467,7 +563,7 @@ function MDM.CreateBarList(DF, parent, opts)
 		bar:SetRealWidth(w - 4)
 		bar:SetBarWidth(w - 4)
 		bar._hit:SetSize(w - 4, rowHeight)
-		bar._nameLabel:SetSize(nameW(w), rowHeight)
+		bar._nameLabel:SetSize(w - NAME_INSET, rowHeight)
 		bar._valueLabel:SetPoint("topleft", bar, "topleft", w - 8 - VAL_W, -1)
 	end
 	-- LibDnD calls this on EVERY mouse move of the resize grip. It used to destroy all the rows

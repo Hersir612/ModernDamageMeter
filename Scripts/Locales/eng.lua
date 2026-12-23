@@ -194,6 +194,10 @@ Locales.eng = {
 	OPT_SHOWME       = "Always show me",
 	OPT_VALOR        = "Valor: split damage",
 	OPT_TIERED       = "Tiered redraw",
+	OPT_OUTLINE      = "Outline",
+	OPT_OUTLINE_NONE = "None",
+	OPT_OUTLINE_THIN = "Thin",
+	OPT_OUTLINE_THICK = "Thick",
 
 	-- the Valor split (the support buff, as the client names it — the English name is a guess
 	-- until an English client is seen; the tooltip block)

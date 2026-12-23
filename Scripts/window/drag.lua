@@ -55,13 +55,40 @@ local function panelBox(panel)
 	return (pp.posX or 0), (pp.posY or 0), (pp.sizeX or 0), (pp.sizeY or 0)
 end
 local function meterBox() return panelBox(MDM.window and MDM.window.panel) end
--- Has LibDnD a saved place for this panel (the user dragged it, this session or an earlier one)?
 -- LibDnD writes "DnD:<widget tree path>" on a drop and restores it at DnD.Init.
-local function dndPlaced(panel)
+local function savedPlace(panel)
 	local real = panel and panel.GetReal and panel:GetReal()
 	local dnd, getCfg = rawget(_G, "DnD"), rawget(_G, "GetConfig")
-	if (not (real and dnd and dnd.GetWidgetTreePath and getCfg)) then return false end
-	return getCfg("DnD:" .. dnd.GetWidgetTreePath(real)) ~= nil
+	if (not (real and dnd and dnd.GetWidgetTreePath and getCfg)) then return nil end
+	return getCfg("DnD:" .. dnd.GetWidgetTreePath(real))
+end
+local function dndPlaced(panel) return savedPlace(panel) ~= nil end
+
+-- A new option can make the window taller than it was when the player placed it.
+-- Clamp only the displayed position. A larger screen can use the original drop again.
+local function placeOptions(panel)
+	local px, py, w, h = panelBox(panel)
+	if (not px or not py) then return end
+	local sc = common.GetPosConverterParams and common.GetPosConverterParams()
+	local sw, sh = sc and sc.fullVirtualSizeX, sc and sc.fullVirtualSizeY
+	local saved = savedPlace(panel)
+	local x, y
+	if (saved) then
+		x, y = saved.posX or px, saved.posY or py
+	else
+		local mx, my, _, mh = meterBox()
+		if (not mx) then return end
+		x, y = mx, my + mh + 4
+		if (sh and y + h > sh and my >= h + 4) then y = my - h - 4 end
+	end
+	if (sw) then x = math.max(0, math.min(x, sw - w)) end
+	if (sh) then y = math.max(0, math.min(y, sh - h)) end
+	if (not saved) then
+		panel:SetPoint("topleft", x, -y)
+	elseif (x ~= px or y ~= py) then
+		-- As with a drag, the wrapper's cached anchor may be stale.
+		panel:GetReal():SetPlacementPlain({posX = x, posY = y, sizeX = w, sizeY = h})
+	end
 end
 
 -- Follow the meter until the player gives the secondary window its own position.
@@ -87,7 +114,7 @@ local function raisePanel(panel, pri)
 end
 
 MDM.Drag = {
-	placeBesideMeter = placeBesideMeter,
+	placeBesideMeter = placeBesideMeter, placeOptions = placeOptions,
 	wireDrag = wireDrag, lockCaption = lockCaption, applyLock = applyLock, toggleLock = toggleLock,
 	panelBox = panelBox, meterBox = meterBox, dndPlaced = dndPlaced, raisePanel = raisePanel,
 }
