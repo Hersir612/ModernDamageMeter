@@ -10,7 +10,7 @@
 --     sourceHasMaster, sourceMasterId/Name, targetId/Name, targetMasterId/Name) and split
 --     EVENT_HEALING_RECEIVED into unit and device heal; device events are not counted (device
 --     damage never was). The *_UPDATE events refine a source that was incomplete when the main
---     event left: they patch the death-recap line it wrote (see OnSourceUpdate).
+--     event left: they patch the recap and settle unresolved outgoing credit (OnSourceUpdate).
 --   * Combat streams match the roster or a known follower by sourceId, a roster owner by
 --     sourceMasterId, or a roster target by targetId. Other filters follow each member's
 --     combat status, buffs and death status.
@@ -82,7 +82,7 @@ local function asString(v)
 end
 
 -- The normalised event is ONE table per kind, filled anew for every event: it is read inside
--- OnDamage / OnHeal and nowhere kept (the recap ring and the stash copy what they need), and a
+-- OnDamage / OnHeal. Only a pending unknown source takes ownership of that buffer. A
 -- fresh twenty-field table per hit was a kilobyte of garbage per hit — most of what a raid pull
 -- allocated. The stash replays before the fight's own event is normalised, so no two fills overlap.
 local DMG_EV, HEAL_EV = {}, {}
@@ -226,6 +226,7 @@ function Parser.New(opts)
 		recapWindowMs = opts.recapWindowMs or 8000, -- how far back a death recap reaches (see _recapPush)
 		onDeath = opts.onDeath,             -- callback({name, ability, spellId, source, amount}) on an in-fight death
 		onDeathEdge = opts.onDeathEdge,     -- callback(name, inFight) on EVERY alive->dead edge (the death watch)
+		onFightUpdate = opts.onFightUpdate, -- a pending source was resolved after the fight closed
 		onFightStop = opts.onFightStop,     -- callback(combat) after a fight settles (persistence)
 		onFightStart = opts.onFightStart,   -- callback() when a segment opens (drives the live refresh)
 		onOverallRecapUpdate = opts.onOverallRecapUpdate,
@@ -240,19 +241,16 @@ function Parser.New(opts)
 		_deadUnknown = {},                  -- unitId -> true: a newcomer whose alive/dead state is not read yet
 		_classById = {},                    -- roster id -> class name (see ClassOf); pruned with the roster
 		_recap = {},                        -- targetId -> ring of last incoming hits/heals (death recap)
-		_buffOpen = {},                     -- unitId -> {buffId -> {name, sinceMs}} (open buffs)
+		_buffOpen = {},                     -- unitId -> buff instance -> open stretch
 		_buffNameByRes = {},                -- resourceId -> the buff's name (converted once per kind, not per application)
-		trackedEffects = opts.trackedEffects,
 		tagResolver = opts.tagResolver,
 		rageResolver = opts.rageResolver,
 		buffIdsScanner = opts.buffIdsScanner,   -- in-game: unitId -> {instanceId, ...} of the buffs on the unit now
 			-- (object.GetBuffs alone), or nil when unreadable; what _syncBuffs holds the open set against
 		_buffPE = {},                       -- unitId -> true (personal buff events enabled)
 		-- the Valor split (see _creditValor): the support buff that raises a group member's damage by
-		-- MDM.VALOR_BONUS. valorSplit is the option (off: OnDamage writes none of it; the buff is still
-		-- followed, one string compare per BUFF_ADDED); valorName the buff's name in the client's
-		-- language; buffCasterResolver(buffInstanceId) -> casterId or nil, asked at BUFF_ADDED of THAT
-		-- buff only (the instance's caster — a resource-keyed cache cannot hold it)
+		-- MDM.VALOR_BONUS. With the split off, keep the source supplied with the
+		-- uptime record, but never look it up or calculate shares.
 		valorSplit = opts.valorSplit or false,
 		valorName = opts.valorName,
 		buffCasterResolver = opts.buffCasterResolver,
@@ -266,12 +264,14 @@ function Parser.New(opts)
 		hpsFilters = {},
 		masterFilters = {},
 		takenFilters = {},
+		updateFilters = {},
 		healTakenFilters = {},
 		combatFilters = {},                 -- {objectId=id}: avatar + roster (combat status)
 		buffFilters = {},                   -- {objectId=id}: roster (both buff events)
 		deadFilters = {},                   -- {unitId=id}: avatar + roster (death status)
 	}, Parser)
 
+	if (opts.trackedEffects) then self:SetTrackedEffects(opts.trackedEffects) end
 	self._onDamage = function(p) self:OnDamage(p) end
 	self._onHeal = function(p) self:OnHeal(p) end
 	-- The same event can match all three filters. Prefer the direct source, then its owner,
@@ -665,6 +665,50 @@ end
 --------------------------------------------------------------------------------
 -- roster + per-unit (re)subscription
 --------------------------------------------------------------------------------
+function Parser:_retireSources()
+	for _, byTarget in pairs(self._srcPending) do
+		for id in pairs(byTarget) do
+			if (not self.roster[id]) then
+				-- Discard recap-only waits. Unknown outgoing sources still need
+				-- the original roster until their final update or deadline.
+				local sequences = byTarget[id]
+				for seq, chain in pairs(sequences) do
+					if (not chain.pending) then sequences[seq] = nil end
+				end
+				if (not next(sequences)) then byTarget[id] = nil end
+			end
+		end
+	end
+end
+
+-- UPDATE inherits the main event's personal filter. Ordinary target filters
+-- must still match even if the victim leaves between that event and its update.
+-- Keep no base-event subscription for a departed unit.
+function Parser:_syncUpdateFilters()
+	if (not self.engine) then return end
+	local targets, added = {}, {}
+	for _, f in ipairs(self.takenFilters) do targets[#targets + 1] = f end
+	local function retain(id)
+		if (not self.roster[id] and not added[id]) then
+			targets[#targets + 1] = {targetId = id}
+			added[id] = true
+		end
+	end
+	for _, byTarget in pairs(self._srcPending) do
+		for id in pairs(byTarget) do retain(id) end
+	end
+	for _, event in ipairs(self._stash) do
+		if (event.p._sourceChain and event.p.sequenceId) then retain(event.p.targetId) end
+	end
+	local del, add = Parser.CompareArrays(self.updateFilters, targets)
+	self.engine:UnRegisterEventHandlerWithParams("EVENT_UNIT_DAMAGE_RECEIVED_UPDATE", self._onDamageUpdate, del, false)
+	self.engine:UnRegisterEventHandlerWithParams("EVENT_UNIT_HEAL_RECEIVED_UPDATE", self._onHealUpdate, del, false)
+	self.engine:RegisterEventHandlerWithParams("EVENT_UNIT_DAMAGE_RECEIVED_UPDATE", self._onDamageUpdate, add, false)
+	self.engine:RegisterEventHandlerWithParams("EVENT_UNIT_HEAL_RECEIVED_UPDATE", self._onHealUpdate, add, false)
+	self.updateFilters = targets
+	self._holdingUpdates = #targets > #self.takenFilters
+end
+
 function Parser:SetRoster(map, petOwners)
 	local previous = self.roster
 	for id, name in pairs(previous) do
@@ -744,16 +788,10 @@ function Parser:SetRoster(map, petOwners)
 		del, add = Parser.CompareArrays(self.takenFilters, newTaken)
 		self.engine:UnRegisterEventHandlerWithParams("EVENT_UNIT_DAMAGE_RECEIVED", self._onDamageTaken, del)
 		self.engine:RegisterEventHandlerWithParams("EVENT_UNIT_DAMAGE_RECEIVED", self._onDamageTaken, add)
-		-- the source refinements ride the same incoming filters; their personal filter is the main
-		-- event's (client 18.0), so they enable no pair of their own (registerPersonal = false)
-		self.engine:UnRegisterEventHandlerWithParams("EVENT_UNIT_DAMAGE_RECEIVED_UPDATE", self._onDamageUpdate, del, false)
-		self.engine:RegisterEventHandlerWithParams("EVENT_UNIT_DAMAGE_RECEIVED_UPDATE", self._onDamageUpdate, add, false)
 
 		del, add = Parser.CompareArrays(self.healTakenFilters, newHTaken)
 		self.engine:UnRegisterEventHandlerWithParams("EVENT_UNIT_HEAL_RECEIVED", self._onHealTaken, del)
 		self.engine:RegisterEventHandlerWithParams("EVENT_UNIT_HEAL_RECEIVED", self._onHealTaken, add)
-		self.engine:UnRegisterEventHandlerWithParams("EVENT_UNIT_HEAL_RECEIVED_UPDATE", self._onHealUpdate, del, false)
-		self.engine:RegisterEventHandlerWithParams("EVENT_UNIT_HEAL_RECEIVED_UPDATE", self._onHealUpdate, add, false)
 
 		del, add = Parser.CompareArrays(self.combatFilters, newCombat)
 		self.engine:UnRegisterEventHandlerWithParams("EVENT_OBJECT_COMBAT_STATUS_CHANGED", self._onCombat, del)
@@ -810,11 +848,8 @@ function Parser:SetRoster(map, petOwners)
 	for id in pairs(self._classById) do
 		if (not self.roster[id]) then self._classById[id] = nil end
 	end
-	for _, byTarget in pairs(self._srcPending) do
-		for id in pairs(byTarget) do
-			if (not self.roster[id]) then byTarget[id] = nil end
-		end
-	end
+	self:_retireSources()
+	self:_syncUpdateFilters()
 	for id in pairs(self.roster) do
 		if (self._deadState[id] == nil) then self._deadUnknown[id] = true end
 	end
@@ -830,8 +865,6 @@ function Parser:SetRoster(map, petOwners)
 				self.engine:DisablePersonalEvent("EVENT_OBJECT_BUFF_ADDED", id)
 				self.engine:DisablePersonalEvent("EVENT_OBJECT_BUFF_REMOVED", id)
 				self._buffPE[id] = nil
-				self._buffOpen[id] = nil
-				self._valorKey[id], self._valorCaster[id] = nil, nil
 			end
 		end
 		for id in pairs(self.roster) do
@@ -848,7 +881,11 @@ function Parser:SetRoster(map, petOwners)
 		if (not self.roster[id]) then self._buffPrimed[id] = nil end
 	end
 	for id in pairs(self._buffOpen) do
-		if (not self.roster[id]) then self._buffOpen[id] = nil end
+		if (not self.roster[id]) then
+			self._buffOpen[id] = nil
+			if (self._activeEffects) then self._activeEffects[id] = nil end
+			self._valorKey[id], self._valorCaster[id] = nil, nil
+		end
 	end
 	for id in pairs(self.roster) do
 		if (not self._buffPrimed[id]) then self:_primeBuffs(id) end
@@ -857,25 +894,108 @@ function Parser:SetRoster(map, petOwners)
 	self._buffSyncList = nil   -- the round of _syncNextBuffs starts over on the new roster
 end
 
+-- Count overlapping instances only for selected resources. A legacy name
+-- selects every matching resource, each with its own coverage counter.
+local function adjustActive(active, key, delta)
+	local n = (active[key] or 0) + delta
+	active[key] = n > 0 and n or nil
+end
+
+local function indexEffect(self, unitId, b, delta)
+	local resource, name = b.resourceId, b.name
+	local group = self._trackedByName and self._trackedByName[name]
+	if (not group and not self.trackedEffects[resource]) then return end
+	local active = self._activeEffects[unitId]
+	if (not active) then active = {}; self._activeEffects[unitId] = active end
+	if (group) then
+		adjustActive(active, name, delta)
+		if (resource and resource ~= name and not group[resource]) then
+			Detail.discoverEffect(self.collecting and self.combat.detail, group, name, resource)
+		end
+	end
+	if (resource and resource ~= name) then adjustActive(active, resource, delta) end
+end
+
+-- The first live instance binds its saved choices before indexEffect
+-- sees it. Earlier events may already have counted misses under the ID.
+function Parser:BindEffect(resource)
+	local id = Detail.bindEffect(resource)
+	if (not id) then return end
+	if (self.collecting) then
+		for _, player in pairs(self.combat.detail.players) do
+			if (player.coverage) then
+				for _, counts in pairs(player.coverage) do
+					if (counts[id]) then counts[resource], counts[id] = counts[id], nil end
+				end
+			end
+		end
+	end
+	for _, entry in ipairs(self._stash) do
+		local snapshot = entry.p._effectSnapshot
+		local tracked = snapshot and snapshot.tracked
+		if (tracked and tracked[id]) then tracked[resource], tracked[id] = tracked[id], nil end
+	end
+end
+
+-- A selection can change in mid-fight. Rebuild once from the open
+-- instances, without reading the engine or restarting uptime stretches.
+function Parser:SetTrackedEffects(tracked)
+	if (Detail.pendingEffectIds) then
+		for _, open in pairs(self._buffOpen) do
+			for _, b in pairs(open) do
+				if (not Detail.pendingEffectIds) then break end
+				self:BindEffect(b.resourceId)
+			end
+		end
+	end
+	local selected = tracked and next(tracked) and tracked or nil
+	self.trackedEffects, self._trackedByName, self._activeEffects = selected, nil, nil
+	if (not selected) then return end
+	self._activeEffects = {}
+	for key in pairs(selected) do
+		if (type(key) == "string") then
+			self._trackedByName = self._trackedByName or {}
+			self._trackedByName[key] = {}
+		end
+	end
+	if (self.collecting) then Detail.updateCoverageSelection(self.combat.detail, selected, self._trackedByName) end
+	-- Include expired buffs when a legacy selection is enabled mid-fight.
+	if (self._trackedByName and self.collecting) then
+		for _, buffs in pairs(self.combat.buff_uptime) do
+			for key, b in pairs(buffs) do
+				local group = self._trackedByName[b.name]
+				if (group and key ~= b.name) then Detail.discoverEffect(self.combat.detail, group, b.name, key) end
+			end
+		end
+	end
+	for unitId, open in pairs(self._buffOpen) do
+		for _, b in pairs(open) do indexEffect(self, unitId, b, 1) end
+	end
+end
+
 -- Open an uptime stretch for every buff the unit ALREADY carries. Buff events only say what changes
 -- after we subscribe, so a buff put up before the unit joined the roster (or before the addon loaded)
 -- — a long self-buff, food, an aspect — stayed invisible until it happened to be refreshed. One read
 -- per unit when it joins (not per fight: from then on the events keep the open set current).
-function Parser:_primeBuffs(unitId)
+function Parser:_primeBuffs(unitId, ids)
 	if (not self.buffScanner) then return end
-	local list = self.buffScanner(unitId)
+	local open = self._buffOpen[unitId]
+	local list = self.buffScanner(unitId, ids, open, self._buffNameByRes)
 	if (type(list) ~= "table") then return end   -- out of range / unreadable: try again on the next roster
 	self._buffPrimed[unitId] = true
-	local open = self._buffOpen[unitId]
 	if (not open) then open = {}; self._buffOpen[unitId] = open end
 	local now = self:_now()
 	for i = 1, #list do
 		local b = list[i]
 		if (b.key ~= nil and b.name and open[b.key] == nil) then
-			local o = {name = b.name, sinceMs = now, icon = b.icon, desc = b.desc}
+			if (Detail.pendingEffectIds) then self:BindEffect(b.resourceId) end
+			local o = {name = b.name, resourceId = b.resourceId, sinceMs = now, icon = b.icon, desc = b.desc}
 			open[b.key] = o
+			if (self.trackedEffects) then indexEffect(self, unitId, o, 1) end
 			-- a Valor already on a newcomer: its caster rides along from the same GetBuffInfo
-			if (self:_isValor(nil, b.name)) then self:_valorOn(unitId, b.key, o, b.caster) end
+			if (self.valorSplit or b.caster ~= nil) and self:_isValor(b.resourceId, b.name) then
+				self:_valorOn(unitId, b.key, o, b.caster)
+			end
 		end
 	end
 end
@@ -894,40 +1014,36 @@ local RECAP_MAX = 40
 -- Who a pet-like source belongs to: the roster's own follower list first (unit.GetFollowers), else
 -- the master the client 18.0 header names - an assistant or a summon GetFollowers did not list.
 -- One roster member is never another's pet (the SetRoster rule), whatever the header says.
-function Parser:_ownerOf(r)
-	local ownerId = self.petOwners[r.sourceId]
-	if (ownerId == nil and r.sourceMasterId ~= nil and self.roster[r.sourceMasterId]
-			and not self.roster[r.sourceId]) then
-		ownerId = r.sourceMasterId
-	end
-	return ownerId
-end
-
-function Parser:_attributeSource(r, ws)
+local function attributeSource(self, r, event, roster, pets)
 	local id = r.sourceId
-	local name = self:_eventName(id, ws)
-	local ownerId = self:_ownerOf(r)
-	local ownerName = self.roster[ownerId]
-	if (ownerName) then
-		r.sourceId, r.sourceName = ownerId, ownerName
-		return name or (id and self:NameOf(id)), ownerId
+	if (roster[id]) then
+		r.sourceName = roster[id]
+		return
 	end
-	r.sourceName = name or self:NameOf(id)
-	return nil, nil
+	local owner = pets[id] or r.sourceMasterId
+	local updated = event._sourceChain and event._sourceChain.name
+	local name = updated or self._nameCache[id] or self:_eventName(id, event.sourceName) or self:NameOf(id)
+	if (roster[owner]) then
+		r.sourceId, r.sourceName = owner, roster[owner]
+		return id and name, owner
+	end
+	r.sourceName = name
 end
 
 -- Updates carry the same target and sequence, with a five-second timeout from the main
 -- event. Keep the two names separately so partial updates can arrive in either order.
 local SRC_WAIT_MS = 5000
 
-local function mergeSource(chain, p)
-	chain.name = asString(p.sourceName) or chain.name
-	chain.master = asString(p.sourceMasterName) or chain.master
+local function refineHeader(chain, p)
+	if (p.sourceId) then chain.id = p.sourceId end
+	if (p.sourceMasterId) then chain.owner = p.sourceMasterId end
+	if (p.sourceName) then chain.name = asString(p.sourceName) or chain.name end
+	if (p.sourceMasterName) then chain.master = asString(p.sourceMasterName) or chain.master end
 end
 
 local function newSourceChain(p, atMs)
 	local chain = {deadline = atMs + SRC_WAIT_MS}
-	mergeSource(chain, p)
+	refineHeader(chain, p)
 	return chain
 end
 
@@ -950,7 +1066,9 @@ function Parser:_recordRecap(kind, p, ev)
 	local byTarget = self._srcPending[kind]
 	local bySequence = byTarget[targetId]
 	if (not bySequence) then bySequence = {}; byTarget[targetId] = bySequence end
+	if (bySequence[sequenceId]) then self:_settleSource(bySequence[sequenceId]) end
 	bySequence[sequenceId] = chain
+	return chain
 end
 
 function Parser:_expireSourceChains()
@@ -960,7 +1078,10 @@ function Parser:_expireSourceChains()
 	for _, byTarget in pairs(pending) do
 		for targetId, bySequence in pairs(byTarget) do
 			for seq, chain in pairs(bySequence) do
-				if (now > chain.deadline) then bySequence[seq] = nil end
+				if (now > chain.deadline) then
+					bySequence[seq] = nil
+					self:_settleSource(chain)
+				end
 			end
 			if (next(bySequence) == nil) then byTarget[targetId] = nil end
 		end
@@ -994,13 +1115,16 @@ function Parser:OnSourceUpdate(kind, p)
 		bySequence[sequenceId] = nil
 		if (next(bySequence) == nil) then byTarget[targetId] = nil end
 	end
-	if (expired) then return end
-	mergeSource(chain, p)
+	if (expired) then self:_settleSource(chain); return end
+	refineHeader(chain, p)
 	local entry, source = chain.entry, sourceText(chain)
 	if (source and source ~= entry.source) then
 		entry.source = source
 		self:_touch(chain.combat)
 		if (chain.deathName) then self:_touchRecap(chain, entry) end
+	end
+	if (p.isFinalEvent or (chain.owner and chain.name) or (chain.roster and chain.roster[chain.id])) then
+		self:_settleSource(chain)
 	end
 end
 
@@ -1013,23 +1137,28 @@ function Parser:_touchRecap(chain, entry)
 			if (ev == entry) then
 				if (overall._packDirty) then overall._packDirty[actor] = true end
 				touchDeath(overall)
-				self:_touch(overall)
-				if (self.onOverallRecapUpdate) then self.onOverallRecapUpdate() end
+				if (not chain.pending) then
+					self:_touch(overall)
+					if (self.onOverallRecapUpdate) then self.onOverallRecapUpdate() end
+				end
 				return
 			end
 		end
 	end
 end
 
--- A pull opener may still be in the stash. Keep its chain apart from the combat fields so
--- replay uses the original attribution and the recap can use the updated names.
+-- An opener can receive the owner before the combat flag arrives. Preserve
+-- its original roster and timing, applying refinements only to the local copy.
 function Parser:_updateStashedSource(kind, p)
 	local s = self._stash
 	for i = #s, 1, -1 do
 		local c = s[i].p
 		local chain = c._sourceChain
 		if (chain and s[i].kind == kind and c.targetId == p.targetId and c.sequenceId == p.sequenceId) then
-			if (self:_now() <= chain.deadline) then mergeSource(chain, p) end
+			if (self:_now() <= chain.deadline) then
+				refineHeader(chain, p)
+				c.sourceId, c.sourceMasterId = chain.id, chain.owner
+			end
 			if (p.isFinalEvent) then c.sequenceId = nil end
 			return
 		end
@@ -1092,7 +1221,7 @@ function Parser.MainTarget(combat)
 	for _, a in ipairs(container._ActorTable) do
 		if (not a.grupo and (a.total or 0) >= 1 and (a.total or 0) > bestV) then best, bestV = a.nome, a.total end
 	end
-	return best
+	return best, bestV
 end
 
 function Parser:StartFight(lethalTarget)
@@ -1106,12 +1235,13 @@ function Parser:StartFight(lethalTarget)
 	self._nameCache = {}
 	self._nameMiss = {}   -- id -> the tick its name was last asked in vain (see NameOf)
 	self._abilityName = {}
+	if (self.traffic) then self.traffic = {hits = 0, peak = 0, shares = 0} end
 	self.combat = self.segments:StartSegment()   -- rotates the previous fight into history
 	self.fightStartMs = self:_now()
 	self.combat:SetStartTime(self.fightStartMs / 1000)
 	self.combat.timeline = {{}, {}}              -- per-second outgoing group damage and healing
 	self.combat.timelineGroupOnly = true
-	self.combat.buff_uptime = {}                 -- [unitName][buffName] = {ms, count}
+	self.combat.buff_uptime = {}                 -- [unitName][resource or legacy name] = {name, ms, count}
 	self.combat.detail = Detail.new()
 	self.collecting = true
 	self.offBattleMs = 0
@@ -1142,13 +1272,25 @@ function Parser:StopFight()
 		end
 		self:_finishBuffs(self.lastHitMs - self.fightStartMs)
 		self.combat:RefreshAmounts()
-		self.combat.contra = Parser.MainTarget(self.combat)
+		self.combat.contra, self.combat._incomingMax = Parser.MainTarget(self.combat)
 		if (self.combat.qualitySeen) then
 			self.combat.isBoss = (self.combat.maxQuality or 0) >= MDM.BOSS_RANK_MIN
 		else
 			self.combat.isBoss = self.combat:GetCombatTime() >= MDM.BOSS_MIN_SEC
 		end
-		self.segments:MergeIntoOverall(self.combat, self.spellNameResolver)     -- accumulate into the cumulative segment
+		local previous = self.segments:GetOverall()
+		local offset = floor(previous and previous.end_time or 0)
+		local overall = self.segments:MergeIntoOverall(self.combat, self.spellNameResolver)
+		-- Only pending sources need the destination and original timeline offset.
+		for _, byTarget in pairs(self._srcPending) do
+			for _, bySequence in pairs(byTarget) do
+				for _, chain in pairs(bySequence) do
+					if (chain.combat == self.combat and chain.pending) then
+						chain.overall, chain.offset, chain.ordinal = overall, offset, overall.mergedN
+					end
+				end
+			end
+		end
 		self.collecting = false
 		-- the model moved: the fight closed, the overall took it in. A meter showing the overall is
 		-- redrawn for this (wantSecondDraw), not at the next event that happens to come along.
@@ -1174,8 +1316,9 @@ function Parser:_accumBuff(unitId, open, untilMs)
 	if (endMs <= fromMs) then return end
 	local byUnit = self.combat.buff_uptime[name]
 	if (not byUnit) then byUnit = {}; self.combat.buff_uptime[name] = byUnit end
-	local b = byUnit[open.name]
-	if (not b) then b = {ms = 0, count = 0, _spans = {}}; byUnit[open.name] = b end
+	local effect = open.resourceId or open.name
+	local b = byUnit[effect]
+	if (not b) then b = {name = open.name, ms = 0, count = 0, _spans = {}}; byUnit[effect] = b end
 	b.ms = b.ms + Detail.addSpan(b._spans, fromMs, endMs)
 	b.count = b.count + 1
 	b.icon = b.icon or open.icon   -- the icon, resolved at BUFF_ADDED, for the Buffs tab
@@ -1219,10 +1362,11 @@ function Parser:BuffUptime(combat, name)
 				local from = max(0, b.sinceMs - self.fightStartMs)
 				if (from < now) then
 					if (not out) then out = {} end
-					local stat = out[b.name]
+					local effect = b.resourceId or b.name
+					local stat = out[effect]
 					if (not stat) then
-						stat = {from = from, count = 0, icon = b.icon, desc = b.desc}
-						out[b.name] = stat
+						stat = {name = b.name, from = from, count = 0, icon = b.icon, desc = b.desc}
+						out[effect] = stat
 					end
 					stat.count = stat.count + 1
 					stat.from = math.min(stat.from, from)
@@ -1258,7 +1402,7 @@ function Parser:ActiveEffectsAt(combat, name, first, last, into)
 	for id, member in pairs(self.roster) do
 		if (member == name) then
 			for _, b in pairs(self._buffOpen[id] or {}) do
-				if (b.sinceMs - start < endMs) then into[b.name] = true end
+				if (b.sinceMs - start < endMs) then into[b.resourceId or b.name] = b end
 			end
 		end
 	end
@@ -1301,8 +1445,12 @@ function Parser:OnRageChanged(p)
 	if (self.collecting) then self:_recordRage(name, self:_now(), value); self:_touch() end
 end
 
-function Parser:_recordHitEffects(p, attr, sourceId, tags)
-	if (self.trackedEffects) then Detail.recordCoverage(p, attr, self.trackedEffects, self._buffOpen[sourceId]) end
+function Parser:_recordHitEffects(p, attr, sourceId, tags, snapshot)
+	if (snapshot and snapshot.tracked) then
+		Detail.recordCoverage(p, attr, snapshot.tracked, snapshot.active, snapshot.groups)
+	elseif (snapshot == nil and self.trackedEffects) then
+		Detail.recordCoverage(p, attr, self.trackedEffects, self._activeEffects[sourceId], self._trackedByName)
+	end
 	if (type(tags) == "table" and self.tagResolver) then Detail.recordTags(p, tags, self.tagResolver) end
 end
 
@@ -1313,10 +1461,6 @@ end
 local function buffName(p)
 	return asString(p.buffName) or ("buff " .. tostring(p.buffId))
 end
-local function buffKey(p)
-	return p.buffId or buffName(p)
-end
-
 function Parser:OnBuffAdded(p)
 	if (not (p and self.roster[p.objectId])) then return end
 	-- UniverseMeter gates on isNeedVisualize: internal/hidden buffs are noise
@@ -1333,25 +1477,33 @@ function Parser:OnBuffAdded(p)
 	if (not open) then open = {}; self._buffOpen[p.objectId] = open end
 	-- resolve the icon AND description NOW, while the buff instance is alive (params.buffId is the
 	-- instance ObjectId, not a resource BuffId — apitype won't classify it, and on remove the engine
-	-- logs "Buff not found"). Both are carried into buff_uptime; the resolver returns (icon, desc),
-	-- nil headless / no resolver.
+	-- logs "Buff not found"). The resolver also supplies the resource if the event omitted it.
 	-- params.resourceId is the buff's RESOURCE id (EventObjectBuffAdded), stable across instances;
 	-- the resolver keys its cache on it so a re-applied buff costs no engine calls at all
-	local icon, desc
-	if (self.buffIconResolver) then icon, desc = self.buffIconResolver(p.buffId, p.resourceId) end
-	local key = buffKey(p)
+	local icon, desc, resolved
+	if (self.buffIconResolver) then icon, desc, resolved = self.buffIconResolver(p.buffId, res) end
+	res = res or resolved
+	if (Detail.pendingEffectIds) then self:BindEffect(res) end
+	local key = p.buffId or buffName(p)
 	local o = open[key]
-	if (o and o.name ~= name) then self:_closeStretch(p.objectId, open, key, o); o = nil end
-	if (not o) then
-		o = {name = name, sinceMs = self:_now(), icon = icon, desc = desc}
-		open[key] = o
+	if (o and (o.name ~= name or (res ~= nil and o.resourceId ~= res))) then
+		self:_closeStretch(p.objectId, open, key, o)
+		o = nil
 	end
+	if (not o) then
+		o = {name = name, resourceId = res, sinceMs = self:_now(), icon = icon, desc = desc}
+		open[key] = o
+		if (self.trackedEffects) then indexEffect(self, p.objectId, o, 1) end
+	end
+	-- While disabled, only record a source already present in the event.
+	if not self.valorSplit and not self.probe_buff and p.casterId == nil then return end
 	-- Valor: its caster is read now too, from the instance (nothing of it survives the removal)
 	local caster
-	local isValor = self:_isValor(p.resourceId, name)
+	local isValor = self:_isValor(res, name)
 	if (isValor) then
-		if (p.resourceId ~= nil) then self._valorRes = p.resourceId end
-		if (self.buffCasterResolver) then caster = self.buffCasterResolver(p.buffId) end
+		if (res ~= nil) then self._valorRes = res end
+		caster = p.casterId
+		if (caster == nil and self.buffCasterResolver) then caster = self.buffCasterResolver(p.buffId) end
 		self:_valorOn(p.objectId, key, o, caster)
 	end
 	if (self.probe_buff) then self.probe_buff(p, isValor, caster) end   -- /mdm probe valor (Init)
@@ -1362,6 +1514,7 @@ end
 function Parser:_closeStretch(unitId, open, key, b)
 	if (self.collecting) then self:_accumBuff(unitId, b, self:_now()) end
 	open[key] = nil
+	if (self.trackedEffects) then indexEffect(self, unitId, b, -1) end
 	if (self._valorKey[unitId] == key) then
 		local other
 		for k, ob in pairs(open) do
@@ -1375,7 +1528,7 @@ function Parser:OnBuffRemoved(p)
 	if (not (p and self.roster[p.objectId])) then return end
 	local open = self._buffOpen[p.objectId]
 	if (not open) then return end
-	local key = buffKey(p)   -- same derivation as OnBuffAdded, so an id-less pair still matches
+	local key = p.buffId or buffName(p)   -- same derivation as OnBuffAdded, so an id-less pair still matches
 	local b = open[key]
 	if (not b) then return end
 	self:_closeStretch(p.objectId, open, key, b)
@@ -1399,13 +1552,17 @@ function Parser:_syncBuffs(unitId)
 	if (open) then
 		for key, b in pairs(open) do
 			-- a stretch keyed by an instance id whose instance is gone (a name-keyed one has no id to check)
-			if (type(key) ~= "string" and not present[key]) then self:_closeStretch(unitId, open, key, b) end
+			if (type(key) ~= "string" and not present[key]) then
+				self:_closeStretch(unitId, open, key, b)
+			elseif (b.pendingValor and present[key]) then
+				self:_valorOn(unitId, key, b, self.buffCasterResolver(key))
+			end
 		end
 	end
 	for i = 1, #ids do
 		if (not (open and open[ids[i]])) then
 			self._buffPrimed[unitId] = nil   -- something is up that no stretch is open for: read them
-			self:_primeBuffs(unitId)
+			self:_primeBuffs(unitId, ids)
 			return
 		end
 	end
@@ -1431,17 +1588,58 @@ end
 MDM.VALOR_BONUS = 0.25
 
 -- is this buff the Valor? By its resourceId once that was seen beside the name (stable across
--- instances, nothing to compare but a number), else by the name the client sends (the sysName is a
+-- instances, compared by value), else by the name the client sends (the sysName is a
 -- panel slot shared with other procs, not an identity). nil resourceId: by name only.
 function Parser:_isValor(resourceId, name)
 	if (resourceId ~= nil and self._valorRes ~= nil and resourceId == self._valorRes) then return true end
 	return (self.valorName ~= nil and name == self.valorName) or false
 end
 
+-- A switch during a fight must not restart uptime or use a stale caster.
+-- Read only live instances, since the event cache may contain expired ids.
+function Parser:SetValorSplit(enabled)
+	if self.valorSplit == enabled then return end
+	self.valorSplit = enabled
+	self._valorKey, self._valorCaster = {}, {}
+	for id, open in pairs(self._buffOpen) do
+		local needsScan = false
+		for key, b in pairs(open) do
+			b.valor, b.casterId, b.pendingValor = nil, nil, nil
+			if enabled and self.buffCasterResolver and type(key) ~= "string" and self:_isValor(b.resourceId, b.name) then
+				-- Leave the instance pending until a live list confirms it.
+				b.pendingValor, needsScan = true, true
+			end
+		end
+		local ids = needsScan and self.buffIdsScanner and self.buffIdsScanner(id)
+		if ids then
+			for _, key in ipairs(ids) do
+				local active = open[key]
+				if active and active.pendingValor then
+					self:_valorOn(id, key, active, self.buffCasterResolver(key))
+				end
+			end
+			-- A readable list proves that any still-pending instance has expired.
+			for key, b in pairs(open) do
+				if b.pendingValor then self:_closeStretch(id, open, key, b) end
+			end
+		end
+	end
+end
+
 -- a Valor opened on `unitId` under `key` in _buffOpen: mark the stretch, remember its caster
 function Parser:_valorOn(unitId, key, open, caster)
-	open.valor = true
-	if (caster == nil) then caster = self._valorCaster[unitId] end   -- a re-apply that came without one
+	-- A missing read must not erase a caster observed on this live instance.
+	-- Never promote the unit-wide reapplication guess to an observation.
+	if caster ~= nil and type(key) ~= "string" then open.knownCaster = caster end
+	if not self.valorSplit then return end
+	caster = caster or open.knownCaster
+	if caster == nil and not open.pendingValor then
+		-- Only a new application after the previous one ended may use the
+		-- last caster. A refresh must not borrow a concurrent buff's source.
+		caster = open.casterId
+		if not self._valorKey[unitId] then caster = self._valorCaster[unitId] end
+	end
+	open.valor, open.pendingValor = true, nil
 	open.casterId = caster
 	if (caster ~= nil) then self._valorCaster[unitId] = caster end
 	self._valorKey[unitId] = key
@@ -1450,12 +1648,15 @@ end
 -- a hit of `src` (OnDamage, the non-friendly branch): under a support's Valor and with the option
 -- on, its share goes to _creditValor. A pet is its own unit and the buff is on the owner; the
 -- caster's own Valor on itself is nobody's gift.
-function Parser:_valorHit(src, r, ownerId, container, nowSec)
-	if (not self.valorSplit or ownerId or r.amount <= 0) then return end
-	local k = self._valorKey[r.sourceId]
-	local open = k and self._buffOpen[r.sourceId]
-	local b = open and open[k]
-	if (b and b.casterId ~= r.sourceId) then self:_creditValor(src, r, b.casterId, container, nowSec) end
+function Parser:_valorHit(src, r, key, container, nowSec, snapshot)
+	local casterId, casterName
+	if (snapshot) then
+		casterId, casterName = snapshot.casterId, snapshot.casterName
+	else
+		local b = self._buffOpen[r.sourceId][key]
+		casterId, casterName = b.casterId, self.roster[b.casterId]
+	end
+	if (casterId ~= r.sourceId) then self:_creditValor(src, r, casterId, container, nowSec, casterName) end
 end
 
 -- A hit of `src` under a support's Valor was raised by VALOR_BONUS: the share above the base is
@@ -1463,17 +1664,16 @@ end
 -- length; the window draws the share as a second segment, and the support's bar grows by what it
 -- gave). The caster unknown or not one of ours: the member's share is still marked, nobody is
 -- credited.
-function Parser:_creditValor(src, r, casterId, container, nowSec)
+function Parser:_creditValor(src, r, casterId, container, nowSec, casterName)
+	if (self.traffic) then self.traffic.shares = self.traffic.shares + 1 end
 	local bonus = r.amount - r.amount / (1 + MDM.VALOR_BONUS)
 	src.valor_recv = (src.valor_recv or 0) + bonus
-	local casterName = (casterId ~= nil) and self.roster[casterId] or nil
 	local from = src.valor_from
 	if (not from) then from = {}; src.valor_from = from end
 	local label = casterName or "?"
 	from[label] = (from[label] or 0) + bonus
 	if (not casterName) then return end
-	local sup, supNew = container:GetOrCreateActor(casterId, casterName, nil, true)
-	sup.grupo = true
+	local sup, supNew = container:GetOrCreateActor(casterId, casterName, nil, true, true)
 	if (supNew) then sup.classe = self:ClassOf(casterId) or sup.classe end
 	sup.last_event = nowSec
 	if (sup.start_time == 0) then sup.start_time = nowSec end
@@ -1500,6 +1700,33 @@ local STASH_MAX = 64
 -- every stashed DoT tick and top-off paid one just to be thrown away a second later.
 local STASH_TTL_TICKS = 1
 
+local function copyFields(source)
+	local copy = {}
+	for key, value in pairs(source) do copy[key] = value end
+	return copy
+end
+
+-- nil means a live event. false records that nothing was being tracked,
+-- even if the player switches tracking on before the pull starts.
+local function snapshotEffects(self, kind, sourceId)
+	local valor = kind == "dmg" and self.valorSplit and self._valorKey[sourceId]
+	if (not valor and not self.trackedEffects) then return false end
+	local snapshot = {}
+	if (self.trackedEffects) then
+		local active = self._activeEffects[sourceId]
+		snapshot.tracked = copyFields(self.trackedEffects)
+		snapshot.active = active and copyFields(active)
+		-- Each selection has its own name groups. Resources discovered later
+		-- still need this event in their denominator, with no added hit.
+		snapshot.groups = self._trackedByName
+	end
+	if (valor) then
+		local caster = self._buffOpen[sourceId][valor].casterId
+		snapshot.valor, snapshot.casterId, snapshot.casterName = true, caster, self.roster[caster]
+	end
+	return snapshot
+end
+
 function Parser:_stashEvent(kind, p)
 	local s = self._stash
 	if (#s >= STASH_MAX) then
@@ -1510,8 +1737,10 @@ function Parser:_stashEvent(kind, p)
 		self._stash = s
 	end
 	-- a COPY of the fields: the table is the engine's, and nothing says it stays as it was
-	local c = {}
-	for k, v in pairs(p) do c[k] = v end
+	local c = copyFields(p)
+	if (type(c.targetTags) == "table") then c.targetTags = copyFields(c.targetTags) end
+	c._roster, c._pets = self.roster, self.petOwners
+	c._effectSnapshot = snapshotEffects(self, kind, c.sourceId)
 	if (c.sequenceId ~= nil and self.roster[c.targetId]) then
 		c._sourceChain = newSourceChain(p, self:_now())
 	end
@@ -1579,6 +1808,7 @@ function Parser:ResetData()
 	self._recap = {}
 	self._stash = {}
 	self._srcPending = {dmg = {}, heal = {}}
+	if (self._holdingUpdates) then self:_syncUpdateFilters() end
 	self._ragePending = nil
 	self:_touch()
 end
@@ -1590,8 +1820,7 @@ function Parser:ResetFights()
 	local live = self:IsCollecting()
 	self.segments:ClearFights(live)
 	if (not live) then
-		self.combat = nil
-		self._srcPending = {dmg = {}, heal = {}}
+		self.combat = nil   -- pending sources can still belong to Overall and the journal
 	end
 	self:_touch()
 end
@@ -1605,6 +1834,7 @@ function Parser:Tick(dtMs)
 	self.tickSeq = self.tickSeq + 1   -- new tick -> the cached roster in-combat sweep expires
 	self:_expireStash()
 	self:_expireSourceChains()
+	if (self._holdingUpdates) then self:_syncUpdateFilters() end
 	-- deaths: first what the engine reported since the last tick, then the newcomers' first read, then
 	-- (rarely) the whole roster — all BEFORE the off-battle check, so a death lands in its fight
 	self:_flushPendingDeaths()
@@ -1654,32 +1884,17 @@ function Parser:_graphSecond()
 	return second
 end
 
-function Parser:OnDamage(p)
-	if (self.probe) then self.probe("dmg", p) end   -- /mdm probe: the field inventory (Init)
-	if (not self.collecting and not self:_openForDamage(p)) then return end
+local function sourceActor(self, container, r, roster)
+	local src, created = container:GetOrCreateActor(r.sourceId, r.sourceName, nil, true, roster[r.sourceId] ~= nil)
+	if (created) then src.classe = self:ClassOf(r.sourceId) or src.classe end
+	return src
+end
 
-	local r = normDamage(p, self._abilityName)
-	-- name resolution, cheapest source first: the roster (already a Lua string), then the per-fight
-	-- cache, then the name the event carries (one FromWString, cached), then NameOf (the engine:
-	-- IsExist + GetName + FromWS).
-	r.targetName = self:_eventName(r.targetId, p.targetName) or self:NameOf(r.targetId)
-	self.lastHitMs = self:_now()
-	local nowSec = self.lastHitMs / 1000
-	local bucket = self:_graphSecond()
+local function writeDamage(src, r, petName, ownerId, nowSec, friendly)
+	if (not src.end_time or nowSec < src.start_time) then src.start_time = nowSec end
+	if (not src.end_time or nowSec >= src.end_time) then src.last_event, src.end_time = nowSec, nowSec end
 
-	-- A pet's damage lands on its owner. Keep its name for the spell row when available.
-	local petName, ownerId = self:_attributeSource(r, p.sourceName)
-
-	local container = self.combat:DamageContainer()
-
-	local src, srcNew = container:GetOrCreateActor(r.sourceId, r.sourceName, nil, true)
-	src.grupo = self.roster[r.sourceId] ~= nil
-	if (srcNew) then src.classe = self:ClassOf(r.sourceId) or src.classe end
-	src.last_event = nowSec
-	if (src.start_time == 0) then src.start_time = nowSec end
-	src.end_time = nowSec
-
-	if (self.roster[r.sourceId] and self.roster[r.targetId]) then
+	if (friendly) then
 		-- friendly fire / self-damage (Details! parser, the is_friendly_fire branch):
 		-- friendlyfire_total + the per-friend table — NOT total/spells/targets/combat totals
 		src.friendlyfire_total = (src.friendlyfire_total or 0) + r.amount
@@ -1692,13 +1907,6 @@ function Parser:OnDamage(p)
 		if (not ownerId) then src.total_without_pet = src.total_without_pet + r.amount end
 		src.targets[r.targetName] = (src.targets[r.targetName] or 0) + r.amount
 
-		if (self.valorSplit) then self:_valorHit(src, r, ownerId, container, nowSec) end   -- the Valor split (see _creditValor)
-
-		-- what the group is hitting, for the boss verdict (a stranger's hit on us tells nothing)
-		if (src.grupo and not self.roster[r.targetId] and not self.petOwners[r.targetId]) then
-			self:_noteQuality(r.targetId)
-		end
-
 		local spell = src.spells:GetOrCreateSpell(r.spellId, true, r.token)
 		if (spell.nome == nil and r.ability) then spell.nome = r.ability end   -- event-carried display name
 		if (spell.school == nil and r.school) then spell.school = r.school end
@@ -1709,18 +1917,150 @@ function Parser:OnDamage(p)
 			addDamageMiss(spell, r.targetId, r.targetName, nil, r.sourceName, r.missType)
 		else
 			addDamageSpell(spell, r.targetId, r.targetName, nil, r.amount, r.sourceName, r.resisted, r.blocked, r.absorbed, r.isCrit, r.isGlancing, r.token)
+		end
+		if (r.blocked ~= 0 or r.resisted ~= 0 or r.shieldAbsorb ~= 0 or r.multipliers ~= 0) then
 			addDamageMitigation(spell, r.block, r.parry, r.resisted, r.barrier, r.shieldAbsorb, r.multipliers)
 		end
+	end
+end
 
+local function writeHeal(src, r, petName, nowSec)
+	src.total = src.total + r.effective
+	src.totalover = src.totalover + r.overheal
+	src.targets[r.targetName] = (src.targets[r.targetName] or 0) + r.effective
+	if (not src.end_time or nowSec < src.start_time) then src.start_time = nowSec end
+	if (not src.end_time or nowSec >= src.end_time) then src.last_event, src.end_time = nowSec, nowSec end
+
+	local spell = src.spells:GetOrCreateSpell(r.spellId, true)
+	if (petName and spell.petName == nil) then spell.petName = petName end
+	addHealSpell(spell, r.targetId, r.targetName, nil, r.effective, r.sourceName, r.absorbed, r.isCrit, r.overheal, false)
+	if (r.wounds > 0) then spell.wounds = (spell.wounds or 0) + r.wounds end
+end
+
+-- Only incoming events can be refined by the subscribed UPDATE filters.
+-- A delayed group hit is therefore friendly fire. The victim, incoming total,
+-- shields, death and recap have already been recorded on the original event.
+local function unresolved(p, r, roster, ownerId)
+	return not p.sourceId or (not ownerId and not roster[r.sourceId] and p.sourceHasMaster and not r.sourceMasterId)
+end
+
+local function holdSource(self, chain, r, ev, roster, pets, bucket)
+	local expired = not chain
+	chain = chain or {entry = ev, combat = self.combat, id = r.sourceId, owner = r.sourceMasterId}
+	chain.pending, chain.roster, chain.pets, chain.bucket = r, roster, pets, bucket
+	if (expired) then self:_settleSource(chain) end
+end
+
+function Parser:_settleSource(chain)
+	local r = chain.pending
+	if (not r) then return end
+	chain.pending = nil
+	local roster, combat = chain.roster, chain.combat
+	local id = chain.id
+	local candidate = chain.pets[id] or chain.owner
+	local owner, petName
+	if (not roster[id] and roster[candidate]) then
+		owner = candidate
+		petName = chain.name or (id and r.sourceId and r.sourceName)
+		r.sourceId, r.sourceName = owner, roster[owner]
+	else
+		r.sourceName = roster[id] or chain.name or (id and not r.sourceId and ("unit:" .. tostring(id))) or r.sourceName
+		r.sourceId = id
+	end
+	local attr = (chain.entry.kind == "dmg") and 1 or 2
+	local src = sourceActor(self, combat[attr], r, roster)
+	local second, bucket = chain.entry.tMs / 1000, chain.bucket
+	local function apply(actor)
+		if (attr == 1) then writeDamage(actor, r, petName, owner, second, src.grupo)
+		else writeHeal(actor, r, petName, second) end
+	end
+	apply(src)
+	if (src.grupo) then
+		if (attr == 1) then
+			combat.totals[1] = combat.totals[1] - r.amount
+		else
+			local tl = combat.timeline[2]
+			tl[bucket] = (tl[bucket] or 0) + r.effective
+			if (r.effective > 0) then recordDetail(combat.detail, src.nome, 2, bucket, r.spellId, r.effective) end
+		end
+	end
+	self:_touch(combat)
+	local overall = chain.overall
+	-- Incoming credit can change the name only on a fight with no outgoing damage.
+	-- No group DPS changes here, so most updates need no journal refresh.
+	local renamed = false
+	if (attr == 1 and not src.grupo and combat._incomingMax and src.total > combat._incomingMax) then
+		renamed = combat.contra ~= src.nome
+		combat.contra, combat._incomingMax = src.nome, src.total
+	end
+	if (overall and overall == self.segments:GetOverall()) then
+		-- Merge only this source, never the whole fight, its duration or its
+		-- victim a second time. An explicit overall reset severs this link.
+		local delta = combat[attr].funcao_de_criacao(nil, nil, src.nome)
+		delta.nome, delta.grupo, delta.classe = src.nome, src.grupo, src.classe
+		apply(delta)
+		overall:MergeSource(attr, delta, self.spellNameResolver)
+		if (renamed) then
+			local position = overall.mergedN - chain.ordinal + 1
+			if (position <= #overall.mergedNames) then overall.mergedNames[position] = src.nome end
+		end
+		if (src.grupo and attr == 1) then overall.totals[1] = overall.totals[1] - r.amount end
+		if (src.grupo and attr == 2) then
+			local i = floor((chain.offset + bucket) / (overall.timelineStep or 1))
+			local tl = overall.timeline[2]
+			tl[i] = (tl[i] or 0) + r.effective
+			if (i >= MDM.OVERALL_GRAPH_BUCKETS) then
+				overall.timeline, overall.timelineStep = MDM.FoldTimeline(overall.timeline, overall.timelineStep or 1, MDM.OVERALL_GRAPH_BUCKETS)
+			end
+		end
+		self:_touch(overall)
+		if (self.onOverallRecapUpdate) then self.onOverallRecapUpdate() end
+	end
+	if (renamed and self.onFightUpdate) then self.onFightUpdate(combat) end
+end
+
+function Parser:OnDamage(p)
+	if (self.probe) then self.probe("dmg", p) end   -- /mdm probe: the field inventory (Init)
+	if (not self.collecting and not self:_openForDamage(p)) then return end
+	if (self.traffic) then self.traffic.hits = self.traffic.hits + 1 end
+
+	local r = normDamage(p, self._abilityName)
+	-- name resolution, cheapest source first: the roster (already a Lua string), then the per-fight
+	-- cache, then the name the event carries (one FromWString, cached), then NameOf (the engine:
+	-- IsExist + GetName + FromWS).
+	local roster, pets = p._roster or self.roster, p._pets or self.petOwners
+	local member = roster[r.targetId]
+	r.targetName = member or self._nameCache[r.targetId] or self:_eventName(r.targetId, p.targetName) or self:NameOf(r.targetId)
+	self.lastHitMs = self:_now()
+	local nowSec = self.lastHitMs / 1000
+	local bucket = self:_graphSecond()
+
+	-- A pet's damage lands on its owner. Keep its name for the spell row when available.
+	local petName, ownerId = attributeSource(self, r, p, roster, pets)
+	local wait = p.sequenceId ~= nil and member and unresolved(p, r, roster, ownerId)
+
+	local container = self.combat[1]
+
+	if (wait) then
 		self.combat.totals[1] = self.combat.totals[1] + r.amount
-		-- per-second damage bucket (the breakdown's Graph tab)
-		if (src.grupo) then
+		DMG_EV = {}
+	else
+		local src = sourceActor(self, container, r, roster)
+		local friendly = src.grupo and member
+		writeDamage(src, r, petName, ownerId, nowSec, friendly)
+		if (not friendly) then self.combat.totals[1] = self.combat.totals[1] + r.amount end
+		if (src.grupo and not friendly) then
+			local snapshot = p._effectSnapshot
+			local valor = self.valorSplit and self._valorKey[r.sourceId]
+			if (snapshot ~= nil) then valor = snapshot and snapshot.valor end
+			if (valor and not ownerId and r.amount > 0) then self:_valorHit(src, r, valor, container, nowSec, snapshot) end
+			if (not pets[r.targetId]) then self:_noteQuality(r.targetId) end
 			local tl = self.combat.timeline[1]
 			tl[bucket] = (tl[bucket] or 0) + r.amount
 			if (r.amount > 0) then
 				local detail = recordDetail(self.combat.detail, src.nome, 1, bucket, r.spellId, r.amount)
-				if (not (ownerId or r.missType) and (self.trackedEffects or p.targetTags)) then
-					self:_recordHitEffects(detail, 1, r.sourceId, p.targetTags)
+				if (not (ownerId or r.missType) and (self.trackedEffects or snapshot or p.targetTags)) then
+					self:_recordHitEffects(detail, 1, r.sourceId, p.targetTags, snapshot)
 				end
 			end
 		end
@@ -1728,37 +2068,35 @@ function Parser:OnDamage(p)
 
 	-- roster actors are often CREATED by an incoming hit (the boss engages first), so the
 	-- class must resolve on the target path too — srcNew alone left those bars colourless
-	local tgt, tgtNew = container:GetOrCreateActor(r.targetId, r.targetName, nil, true)
+	local tgt, tgtNew = container:GetOrCreateActor(r.targetId, r.targetName, nil, true, member and true)
 	if (tgtNew) then tgt.classe = self:ClassOf(r.targetId) or tgt.classe end
 	tgt.damage_taken = tgt.damage_taken + r.amount
 	-- (damage_from — who hit this actor — is a Details! field nothing here reads; it is not written)
 	-- the Shields mode: what a group member's shields absorbed, on the member (roster victims only —
 	-- a boss's barrier is not the group's business)
-	if (r.shielded > 0 and self.roster[r.targetId]) then
+	if (r.shielded > 0 and member) then
 		tgt.totalabsorbed = tgt.totalabsorbed + r.shielded
-		-- the mode is group-only, and a member who never hit anything (a healer) exists in this
-		-- container ONLY as a victim — src.grupo above never reaches them
-		tgt.grupo = true
 	end
 
 	-- the recap ring exists for ROSTER targets only (it is what the Death tab replays), and most
 	-- damage in a fight lands on the boss: building the entry first meant allocating a table per
 	-- event just to have _recapPush drop it
-	if (self.roster[r.targetId]) then
+	if (member) then
 		-- hpd: what reached the health bar (params.amount — the absorbed part never did), for
 		-- ReconstructHP; a miss changes nothing
 		local ev = { tMs = self.lastHitMs, kind = "dmg", spellId = r.spellId,
 			ability = r.ability, source = r.sourceName, amount = r.amount, lethal = r.lethal or nil,
 			crit = r.isCrit or nil, miss = r.missType, hpd = -(p.amount or 0) }
-		self:_recordRecap("dmg", p, ev)
+		local chain = self:_recordRecap("dmg", p, ev)
+		if (wait) then holdSource(self, chain, r, ev, roster, pets, bucket) end
 	end
 
 	-- the event marks the killing blow (UniverseMeter params.lethal): record the death at the exact
 	-- moment, with the blow in the recap — whether or not EVENT_UNIT_DEAD_CHANGED got here first. A
 	-- blow is proof of an alive->dead edge.
-	if (r.lethal and self.roster[r.targetId]) then
+	if (r.lethal and member) then
 		if (self.probe) then self.probe("dead", p) end
-		self:_recordDeath(r.targetId, self.roster[r.targetId], self.lastHitMs, true)
+		self:_recordDeath(r.targetId, member, self.lastHitMs, true)
 	end
 	self:_touch()
 end
@@ -1776,51 +2114,50 @@ function Parser:OnHeal(p)
 	end
 
 	local r = normHeal(p)
-	r.targetName = self:_eventName(r.targetId, p.targetName) or self:NameOf(r.targetId)
+	local roster, pets = p._roster or self.roster, p._pets or self.petOwners
+	local member = roster[r.targetId]
+	r.targetName = member or self._nameCache[r.targetId] or self:_eventName(r.targetId, p.targetName) or self:NameOf(r.targetId)
 	self.lastHitMs = self:_now()
 	local nowSec = self.lastHitMs / 1000
 	local bucket = self:_graphSecond()
 
-	local petName, ownerId = self:_attributeSource(r, p.sourceName)
+	local petName, ownerId = attributeSource(self, r, p, roster, pets)
+	local wait = p.sequenceId ~= nil and member and unresolved(p, r, roster, ownerId)
 
-	local container = self.combat:HealContainer()
+	local container = self.combat[2]
 
-	local src, srcNew = container:GetOrCreateActor(r.sourceId, r.sourceName, nil, true)
-	src.grupo = self.roster[r.sourceId] ~= nil
-	if (srcNew) then src.classe = self:ClassOf(r.sourceId) or src.classe end
-	src.total = src.total + r.effective
-	src.totalover = src.totalover + r.overheal
-	src.targets[r.targetName] = (src.targets[r.targetName] or 0) + r.effective
-	src.last_event = nowSec
-	if (src.start_time == 0) then src.start_time = nowSec end
-	src.end_time = nowSec
+	local src
+	if (wait) then
+		HEAL_EV = {}
+	else
+		src = sourceActor(self, container, r, roster)
+		writeHeal(src, r, petName, nowSec)
+	end
 
-	local spell = src.spells:GetOrCreateSpell(r.spellId, true)
-	if (petName and spell.petName == nil) then spell.petName = petName end
-	addHealSpell(spell, r.targetId, r.targetName, nil, r.effective, r.sourceName, r.absorbed, r.isCrit, r.overheal, false)
-	if (r.wounds > 0) then spell.wounds = (spell.wounds or 0) + r.wounds end
-
-	local tgt, tgtNew = container:GetOrCreateActor(r.targetId, r.targetName, nil, true)
+	local tgt, tgtNew = container:GetOrCreateActor(r.targetId, r.targetName, nil, true, member and true)
 	if (tgtNew) then tgt.classe = self:ClassOf(r.targetId) or tgt.classe end
 	tgt.healing_taken = tgt.healing_taken + r.effective
 	-- (healing_from, like damage_from, is read by nobody and not written)
 
-	if (self.roster[r.targetId]) then
+	if (member) then
 		-- an overheal means the heal hit the health cap: the unit was at FULL health after it —
 		-- the anchor ReconstructHP counts from
 		local ev = { tMs = self.lastHitMs, kind = "heal",
 			spellId = r.spellId, source = r.sourceName, amount = r.effective,
 			crit = r.isCrit or nil, hpd = r.effective, full = (r.overheal > 0) or nil }
-		self:_recordRecap("heal", p, ev)
+		local chain = self:_recordRecap("heal", p, ev)
+		if (wait) then holdSource(self, chain, r, ev, roster, pets, bucket) end
 	end
 
 	self.combat.totals[2] = self.combat.totals[2] + r.effective
-	if (src.grupo) then
+	if (src and src.grupo) then
 		local tl = self.combat.timeline[2]
 		tl[bucket] = (tl[bucket] or 0) + r.effective
 		if (r.effective > 0) then
 			local detail = recordDetail(self.combat.detail, src.nome, 2, bucket, r.spellId, r.effective)
-			if (not ownerId and self.trackedEffects) then self:_recordHitEffects(detail, 2, r.sourceId) end
+			if (not ownerId and (self.trackedEffects or p._effectSnapshot)) then
+				self:_recordHitEffects(detail, 2, r.sourceId, nil, p._effectSnapshot)
+			end
 		end
 	end
 	self:_touch()

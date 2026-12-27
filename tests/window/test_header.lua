@@ -147,7 +147,7 @@ local function fight(name, dmg, boss, wallEnd)
 	c.totals[1], c.totals[2] = dmg, dmg / 10
 	c.contra, c.isBoss, c.wallEnd = name, boss, wallEnd
 	local a = c:DamageContainer():GetOrCreateActor(1, "Hero", nil, true)
-	a.total = dmg
+	a.total, a.grupo = dmg, true
 	segs:MergeIntoOverall(c)
 	return c
 end

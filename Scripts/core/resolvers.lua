@@ -251,24 +251,24 @@ MDM.UiIcon = uiIconOf
 -- icon, and the description comes from the RESOURCE buff (GetBuffInfo().buffId ->
 -- GetBuffTooltipInfo(resId).description, a WString — the ModernBossMod buffTooltip path). MUST be
 -- called while the instance is alive (on remove the engine logs "Buff not found" + bumps the error
--- counter) — the parser calls this from OnBuffAdded and stores both. Returns (icon, desc).
+-- counter) — the parser calls this from OnBuffAdded. Returns (icon, desc, resourceId).
 -- Keyed by the buff's RESOURCE id, which EventObjectBuffAdded carries as params.resourceId —
 -- stable across instances, unlike params.buffId, which is the live instance's ObjectId. A buff
 -- resource's icon and description do not change at runtime, so one resolve per buff KIND lasts
 -- the session; before this, every proc and every HoT re-tick re-ran GetBuffInfo +
 -- GetBuffTooltipInfo + apitype + FromWS + four gsubs, for every roster member.
 local _buffInfoCache = {}
-local function buffInfoOf(buffInstanceId, resourceId)
+local function buffInfoOf(buffInstanceId, resourceId, info)
 	local hit = (resourceId ~= nil) and _buffInfoCache[resourceId] or nil
-	if (hit) then return hit.icon, hit.desc end
-	if (buffInstanceId == nil) then return nil, nil end
-	local info = object.GetBuffInfo(buffInstanceId)
-	if (type(info) ~= "table") then return nil, nil end
+	if (hit) then return hit.icon, hit.desc, resourceId end
+	if (buffInstanceId == nil) then return nil, nil, resourceId end
+	info = info or object.GetBuffInfo(buffInstanceId)
+	if (type(info) ~= "table") then return nil, nil, resourceId end
 	-- no resourceId on the event (older client): fall back to the one GetBuffInfo reports, which
 	-- still saves the tooltip chain on every repeat
 	local key = resourceId or info.buffId
 	hit = (key ~= nil) and _buffInfoCache[key] or nil
-	if (hit) then return hit.icon, hit.desc end
+	if (hit) then return hit.icon, hit.desc, key end
 	local icon = info.texture or info.image
 	local desc
 	if (info.buffId) then   -- the resource BuffId carries the tooltip description (WString)
@@ -276,7 +276,7 @@ local function buffInfoOf(buffInstanceId, resourceId)
 		desc = descText(tip and tip.description)
 	end
 	if (key ~= nil) then _buffInfoCache[key] = {icon = icon, desc = desc} end
-	return icon, desc
+	return icon, desc, key
 end
 
 -- The instance ids of the buffs a unit carries NOW — object.GetBuffs alone, no GetBuffInfo: what the
@@ -285,6 +285,7 @@ end
 local function buffIdsOf(unitId)
 	if (unitId == nil) then return nil end
 	if (unitId ~= MDM._avatarId and not object.IsExist(unitId)) then return nil end
+	if (object.HasBuffManager and not object.HasBuffManager(unitId)) then return nil end
 	local ids = object.GetBuffs(unitId, true)
 	return (type(ids) == "table") and ids or nil
 end
@@ -294,20 +295,23 @@ end
 -- applies. It wants an existing object with a buff manager, so a stranger is gated behind the
 -- non-throwing object.IsExist (the avatar is not: IsExist can read false for it, see inCombatOf).
 -- nil = could not read (the parser retries on a later roster); a table = the buffs, maybe none.
-local function standingBuffsOf(unitId)
-	if (unitId == nil) then return nil end
-	if (unitId ~= MDM._avatarId and not object.IsExist(unitId)) then return nil end
-	local ids = object.GetBuffs(unitId, true)
-	if (type(ids) ~= "table") then return nil end
+-- A reconciliation already has the live IDs. Only new instances need
+-- reading, and their localized names share the ADDED event's cache.
+local function standingBuffsOf(unitId, ids, open, names)
+	ids = ids or buffIdsOf(unitId)
+	if (not ids) then return nil end
+	names = names or {}
 	local out = {}
 	for _, instanceId in ipairs(ids) do
-		local info = object.GetBuffInfo(instanceId)
+		local info = not (open and open[instanceId]) and object.GetBuffInfo(instanceId)
 		if (type(info) == "table" and info.name ~= nil) then
-			local name = FromWS(info.name)
+			local name = names[info.buffId] or FromWS(info.name)
 			if (type(name) == "string" and name ~= "") then
-				local icon, desc = buffInfoOf(instanceId, info.buffId)
+				if (info.buffId) then names[info.buffId] = name end
+				local icon, desc = buffInfoOf(instanceId, info.buffId, info)
 				-- the caster rides along for free (the Valor split wants it; see buffCasterOf)
-				out[#out + 1] = {key = instanceId, name = name, icon = icon, desc = desc, caster = info.casterId}
+				out[#out + 1] = {key = instanceId, resourceId = info.buffId, name = name,
+					icon = icon, desc = desc, caster = info.casterId}
 			end
 		end
 	end

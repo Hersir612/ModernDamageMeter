@@ -9,10 +9,9 @@ local MDM = _G.MDM
 local miscClass = MDM.miscClass
 
 function miscClass.NovaTabela(_, _serial, _nome)
-	local alphabetical = MDM:GetOrderNumber()
 	local newActor = {
 		tipo = MDM.attributes.misc,
-		total = alphabetical,
+		total = 0,
 		custom = 0,
 		start_time = 0,
 		end_time = nil,

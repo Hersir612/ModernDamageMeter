@@ -20,7 +20,6 @@ Locales.eng.REPORT_SELF = "~self"
 dofile("Scripts/core/report.lua")
 
 local MDM = _G.MDM
-MDM.GetOrderNumber = function() return 0 end
 
 local fails, checks = 0, 0
 local function eq(label, got, want)

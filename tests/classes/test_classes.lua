@@ -17,8 +17,7 @@ dofile(C .. "container_actors.lua")
 dofile(C .. "class_combat.lua")
 
 local MDM = _G.MDM
--- deterministic for exact asserts: no sort tiebreaker, fixed clock
-MDM.GetOrderNumber = function() return 0 end
+-- Fixed clock for exact time assertions.
 local clock = 0
 MDM.GetTime = function() return clock end
 

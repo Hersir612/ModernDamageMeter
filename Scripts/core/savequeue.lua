@@ -2,7 +2,7 @@
 -- ModernDamageMeter :: Scripts/core/savequeue.lua — what is saved, and when. The per-character
 -- config: the main section (MDM._cfgMain), the fights and the overall (the segment store), the boss
 -- journal, the death watch; what marks a section, the second timer's one quiet write a tick, a
--- fight's close in two ticks, the overall's quiet write, and the read of it all at login. The
+-- fight's deferred slot, the overall's quiet write, and the read of it all at login. The
 -- overall's state (dirty, how long, a fight just closed) lives here and nowhere else.
 
 local MDM = _G.MDM
@@ -24,7 +24,7 @@ local function loadCfg() return userMods.GetAvatarConfigSection(addonName()) or 
 -- used to write at once (and read the main section back first); now they only mark their section,
 -- and the second timer writes the marked ones when nobody is fighting: one section a tick, each
 -- after it has been left alone for QUIET_TICKS. The price is the last change before a logout made
--- within those seconds. Only a fight's own slot is written at its end (see onFightStop).
+-- within those seconds. A fight's own slot also waits for a quiet tick (see onFightStop).
 local QUIET_TICKS = 2
 local QUIET_ORDER = {"bosses", "watch", "main", "legacyGlobal"}   -- main after the sections a migration empties it into
 ---@type table<string, number>
@@ -79,6 +79,16 @@ local segStore = MDM.NewSegmentStore({
 	set = function(name, section) return writeSection(addonName() .. "_" .. name, section) end,
 })
 MDM._segStore = segStore
+local savedLimit
+local function commitLimit()
+	savedLimit = MDM.PersistLimit(MDM._cfgMain.optPersistN)
+	segStore:LimitFights(savedLimit)
+	-- The committed limit protects a restart now. Keep the discarded stamps
+	-- excluded when a later options write raises it again before cleanup.
+	if (segStore.retiredSeq and segStore.retiredSeq > (tonumber(MDM._cfgMain.fightResetSeq) or 0)) then
+		MDM._cfgMain.fightResetSeq = segStore.retiredSeq
+	end
+end
 
 -- The overall is NOT written at a fight's end. It is the one thing here that keeps growing, and the
 -- end of a fight is the worst moment to pay for it: the player has just been handed control back.
@@ -105,6 +115,7 @@ end
 local function writeMain()
 	local saved = writeSection(addonName(), MDM._cfgMain)
 	if (saved) then
+		commitLimit()
 		dirty.main = nil
 		if (resetMessage) then chatSay(resetMessage) end
 		resetMessage = nil
@@ -140,6 +151,7 @@ local function retireMainField(field)
 		if (k ~= field) then nextMain[k] = v end
 	end
 	if (not writeSection(addonName(), nextMain)) then return false end
+	commitLimit()
 	MDM._cfgMain[field] = nil
 	dirty.main = nil
 	return true
@@ -155,23 +167,118 @@ local function saveQuietSection(name)
 	end
 	return true
 end
--- Once per second-timer tick, after the parser's own: AT MOST ONE section is written, and none
--- while a fight is on or in the tick that closed one. The overall goes first (it has waited the
--- longest), then a section an older version left to be rewritten, then the marked ones. Returns
--- the name of what was written, for /mdm perf.
+-- Retain only the newest fights that can still fit on disk. A burst can
+-- displace an unfinished job but never a boss journal entry or the overall.
+local closeQueue = {}   -- oldest first
+local function trimQueue(cap)
+	while (#closeQueue > cap) do table.remove(closeQueue, 1) end
+end
+local function dropCloseQueue() trimQueue(0) end
+
+local function journalChanged()
+	markDirty("bosses")
+	if (MDM.fights and MDM.fights.visible and MDM.fights.view == "bosses") then MDM.fights:Refresh() end
+end
+local function onFightStop(combat)
+	if (not combat) then return end
+	-- The journal displays "?" for a missing date. An unknown time needs
+	-- neither a field on disk nor an extra line in the fight menu.
+	local stamp = nowStamp()
+	combat.wallEnd = stamp ~= "?" and stamp or nil
+	local cap = MDM.PersistLimit(MDM._opt.persistN)
+	if (cap > 0 and (not combat:IsEmpty() or MDM.parser:HasPendingSourceUpdates(combat))) then
+		closeQueue[#closeQueue + 1] = {combat = combat}
+	end
+	trimQueue(cap)
+	segStore.overallHour = nowHour() or segStore.overallHour
+	if (not overallDirty) then overallDirty, overallDirtyTicks = true, 0 end
+	overallQuietTicks, fightJustClosed = 0, true
+	if (combat.isBoss and MDM.BossEntry) then
+		combat._bossEntry = MDM.BossEntry(combat, combat.wallEnd)
+		table.insert(MDM._bosses, 1, combat._bossEntry)
+		while (#MDM._bosses > BOSS_LOG_MAX) do table.remove(MDM._bosses) end
+		journalChanged()
+	end
+end
+
+-- An incoming source update can rename the fight. Keep the entry open
+-- in the journal and preserve the outgoing ranking captured at close.
+local function onFightUpdate(combat)
+	local entry = combat._bossEntry
+	if (not entry) then return end
+	entry.tgt = combat.contra
+	journalChanged()
+end
+
+-- Prepare one slice now and another after a short delay while still idle.
+-- Only the second timer publishes a finished section. It also resumes the
+-- job if delayed calls are unavailable or a new fight interrupted the chain.
+local function prepare(job)
+	local combat = job.combat
+	if (not job.pack or job.rev ~= combat.rev) then
+		job.pack, job.rev, job.ms = {}, combat.rev, 0
+	end
+	Perf.stats.fightMs = job.ms
+	local packed = perfStep("fightMs", MDM.PackCombat, combat, spellNameOf, false, job.pack)
+	job.ms = Perf.stats.fightMs
+	if (not packed and not job.waiting and common.DelayedCall) then
+		job.waiting = common.DelayedCall(100, function()
+			job.waiting = nil
+			if (job ~= closeQueue[1] or fightJustClosed or not MDM.parser or MDM.parser:IsCollecting()) then return end
+			if (#closeQueue > MDM.PersistLimit(MDM._opt.persistN) or MDM.parser:HasPendingSourceUpdates(combat)) then return end
+			prepare(job)
+		end)
+	end
+	return packed
+end
+
+local backgroundTurn = false
+local function closeStep(job)
+	backgroundTurn = true
+	local packed = prepare(job)
+	if (not packed) then return nil end
+	if (Perf.on) then Perf.stats.saveMs = job.ms end
+	local combat = job.combat
+	local saved, attempted = perfStep("saveMs", segStore.SaveFight, segStore, combat, MDM._opt.persistN, spellNameOf, packed)
+	if (not saved) then return "fight", false end
+	table.remove(closeQueue, 1)
+	if (MDM._seg.combat == combat) then MDM.Selection.saveSegment() end
+	if (attempted) then return "fight", true end
+	return nil
+end
+
+-- At most one section write per quiet second. Check combat before preparing
+-- any slot, including one still waiting when another fight started.
 local function quietTick()
-	if (overallDirty) then overallDirtyTicks = overallDirtyTicks + 1 end
-	if (fightJustClosed) then fightJustClosed = false return nil end
-	if (not MDM.parser or MDM.parser:IsCollecting()) then return nil end
+	if (#closeQueue > 0) then trimQueue(MDM.PersistLimit(MDM._opt.persistN)) end
+	local quiet = not fightJustClosed and MDM.parser and not MDM.parser:IsCollecting()
+	fightJustClosed = false
+	if (not quiet) then
+		if (overallDirty) then overallDirtyTicks = overallDirtyTicks + 1 end
+		return nil
+	end
 	if (resetMessage ~= nil) then return "main", writeMain() end
+	for name in pairs(dirty) do dirty[name] = dirty[name] + 1 end
+	-- Retire the old source before recycling slots that Load could restore from it.
+	local job = closeQueue[1]
+	local ready = job and not MDM._legacySegments and not MDM._cfgMain.dropSlots
+		and not MDM.parser:HasPendingSourceUpdates(job.combat)
+	if (ready) then
+		-- A restart after a slot write must see the cap used for that slot.
+		if (savedLimit ~= MDM.PersistLimit(MDM._cfgMain.optPersistN)) then return "main", writeMain() end
+		if (not backgroundTurn) then return closeStep(job) end
+	end
+	-- Give other sections a turn between slot attempts, including retries.
+	-- If nothing is due yet, the slot can still use this tick.
+	backgroundTurn = false
 	if (segStore.overallDrop) then return "overall", saveOverallNow() end
 	if (overallDirty) then
+		overallDirtyTicks = overallDirtyTicks + 1
 		overallQuietTicks = overallQuietTicks + 1
 		if (overallQuietTicks >= OVERALL_IDLE_SEC or overallDirtyTicks >= OVERALL_MAX_SEC) then
 			return "overall", saveOverallNow()
 		end
 	end
-	for name in pairs(dirty) do dirty[name] = dirty[name] + 1 end
 	local moved, saved = segStore:MigrateStep(spellNameOf)
 	if (moved) then return moved, saved end
 	if (MDM._cfgMain.dropSlots) then return "main", retireMainField("dropSlots") end
@@ -187,6 +294,7 @@ local function quietTick()
 			return name, saved
 		end
 	end
+	if (ready) then return closeStep(job) end
 	return nil
 end
 -- drop an overall whose last fight is more than OVERALL_MAX_HOURS old (at load, and at a fight's
@@ -198,44 +306,6 @@ local function expireOverall()
 	MDM.parser:GetSegments().overall = nil
 	segStore.overallHour = nil
 	overallDirty, overallDirtyTicks, overallQuietTicks = true, 0, 0
-end
-
--- Queue the journal entry and fight slot once the parser has merged the fight into the overall.
--- A later tick packs and writes the slot to spread the cost of closing a fight. The overall
--- still waits for the quiet write above.
-local closeQueue = {}   -- fights closed and not yet written, oldest first
-local function onFightStop(combat)
-	if (not combat) then return end
-	combat.wallEnd = nowStamp()   -- when it ended, by the wall clock: the segment menu shows it
-	closeQueue[#closeQueue + 1] = combat
-	segStore.overallHour = nowHour() or segStore.overallHour
-	if (not overallDirty) then overallDirty, overallDirtyTicks = true, 0 end
-	overallQuietTicks, fightJustClosed = 0, true
-end
--- Write a closed fight on a later tick, once its combat event updates have settled.
-local function closeStep()
-	if (fightJustClosed) then return nil end
-	local combat = closeQueue[1]
-	if (not combat) then return nil end
-	-- Retire the old source before recycling slots that Load could restore from it.
-	if (resetMessage ~= nil or MDM._legacySegments or MDM._cfgMain.dropSlots) then return nil end
-	if (MDM.parser:HasPendingSourceUpdates(combat)) then return nil end
-	local saved, attempted = perfStep("saveMs", segStore.SaveFight, segStore, combat, MDM._opt.persistN, spellNameOf)
-	if (not saved) then return "fight", false end
-	table.remove(closeQueue, 1)
-	local isBoss = combat.isBoss and MDM.BossEntry
-	if (isBoss) then
-		table.insert(MDM._bosses, 1, MDM.BossEntry(combat, combat.wallEnd or nowStamp()))
-		while (#MDM._bosses > BOSS_LOG_MAX) do table.remove(MDM._bosses) end
-		markDirty("bosses")
-	end
-	if (isBoss and MDM.fights and MDM.fights.visible) then MDM.fights:Refresh() end
-	if (attempted) then return "fight", true end
-	return nil
-end
--- the fights waiting for their slot are gone with the data they belonged to
-local function dropCloseQueue()
-	for i = #closeQueue, 1, -1 do closeQueue[i] = nil end
 end
 
 -- Everything the last session saved, read ONCE and without a single write: the main section (kept
@@ -251,11 +321,11 @@ local function loadSaved()
 	-- old copy is the only one on disk.
 	local restored, legacy = segStore:Load(mainCfg.segments, {
 		fightResetSeq = tonumber(mainCfg.fightResetSeq),
+		persistN = mainCfg.optPersistN, dropSlots = mainCfg.dropSlots, segSeq = tonumber(mainCfg.segSeq),
 		overallGeneration = tonumber(mainCfg.overallGeneration),
 	})
+	commitLimit()
 	MDM._legacySegments = legacy
-	-- Older resets marked slot numbers; honor that marker until cleanup finishes.
-	if (type(mainCfg.dropSlots) == "table") then segStore:DropSlots(mainCfg.dropSlots, restored) end
 	if (segStore.overallStale) then
 		-- an overall saved by an older version: brought under today's ceilings now (it used to wait
 		-- for the next fight's end, and was shown and saved at its old size until then), and marked
@@ -319,7 +389,7 @@ MDM.SaveQueue = {
 	addonName = addonName, loadCfg = loadCfg, markDirty = markDirty, writeSection = writeSection,
 	loadWatch = loadWatch, watchSection = watchSection, loadSaved = loadSaved, segStore = segStore,
 	saveOverallNow = saveOverallNow, markOverallDirty = markOverallDirty, quietTick = quietTick, expireOverall = expireOverall,
-	onFightStop = onFightStop, closeStep = closeStep, dropCloseQueue = dropCloseQueue,
+	onFightStop = onFightStop, onFightUpdate = onFightUpdate, dropCloseQueue = dropCloseQueue,
 	resetSegments = resetSegments,
 	forgetOverall = forgetOverall, forgetFights = forgetFights,
 }

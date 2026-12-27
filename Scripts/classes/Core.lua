@@ -35,15 +35,6 @@ function MDM.SpellPackKey(id, name, nameOf)
 	return name or (nameOf and nameOf(id)) or ("spell " .. tostring(id))
 end
 
--- Sort tiebreaker: Details! seeds actor.total/etc. with a tiny number so equal-total
--- actors keep a deterministic order. Upstream uses math.random(1000,9000)/1e6; we use a
--- deterministic counter (reproducible). Tests override this to return 0 for exact asserts.
-MDM._orderSeq = 0
-function MDM:GetOrderNumber()
-	MDM._orderSeq = MDM._orderSeq + 1
-	return MDM._orderSeq / 1000000
-end
-
 -- The parser works in client milliseconds. Views use the same clock in seconds.
 -- The engine's table is looked up once it exists (headless it may appear after this file loads).
 local commonApi

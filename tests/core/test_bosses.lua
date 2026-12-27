@@ -23,7 +23,6 @@ dofile("Scripts/core/parser.lua")
 local Engine = dofile("tests/mock/engine_mock.lua")
 
 local MDM = _G.MDM
-MDM.GetOrderNumber = function() return 0 end
 local Parser = MDM.Parser
 
 local fails, checks = 0, 0

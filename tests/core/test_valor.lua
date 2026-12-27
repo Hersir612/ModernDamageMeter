@@ -25,7 +25,6 @@ dofile("Scripts/core/parser.lua")
 local Engine = dofile("tests/mock/engine_mock.lua")
 
 local MDM = _G.MDM
-MDM.GetOrderNumber = function() return 0 end
 local Parser = MDM.Parser
 
 local fails, checks = 0, 0
@@ -78,11 +77,155 @@ do
 	eq("total as before", hero.total, 1000)
 	eq("no share marked", hero.valor_recv, 0)
 	eq("nobody credited", actor(parser, 2), nil)
-	eq("the buff is still followed (the key)", parser._valorKey[1], 700)
-	eq("...and its caster", parser._valorCaster[1], 2)
+	eq("no caster calls", resolverCalls, 0)
+	eq("no Valor state", parser._valorKey[1], nil)
+	local observed
+	parser.probe_buff = function(_, matched, caster) if matched then observed = caster end end
+	engine:Fire(BUFF_ON, {objectId = 1, buffId = 700, resourceId = RES, buffName = VALOR})
+	eq("explicit diagnostic still sees caster", observed, 2)
+	parser.probe_buff = nil
+	local before = resolverCalls
+	parser.buffIdsScanner = function(id)
+		assert(id == 1)
+		return {700, 701, 702}
+	end
+	parser:SetValorSplit(true)
+	parser:SetValorSplit(true)
+	eq("only live Valor read once", resolverCalls - before, 1)
+	hit(engine, 1, 1000)
+	eq("enable during active buff", actor(parser, 2).valor_given, 200)
+	parser:SetValorSplit(false)
+	hit(engine, 1, 1000)
+	eq("disable stops credit", actor(parser, 2).valor_given, 200)
+	eq("disable releases caster", parser._valorCaster[1], nil)
+	parser.buffIdsScanner = function() return {701} end
+	parser:SetValorSplit(true)
+	eq("expired instance ignored", parser._valorKey[1], nil)
+	eq("no stale resolver call", resolverCalls - before, 1)
 end
 
 --------------------------------------------------------------------------------
+print("== a temporarily unreadable list delays the Valor check ==")
+do
+	local p, e = newParser({valorSplit = false})
+	local visible, before = false, resolverCalls
+	p.buffIdsScanner = function() if visible then return {700} end end
+	p:SetClock(123)
+	e:Fire(BUFF_ON, {objectId = 1, buffId = 700, resourceId = RES, buffName = VALOR})
+	p:SetValorSplit(true)
+	p:_syncBuffs(1)
+	eq("no caster read outside visibility", resolverCalls - before, 0)
+	p:SetClock(500)
+	visible = true
+	p:_syncBuffs(1)
+	p:_syncBuffs(1)
+	hit(e, 1, 1000)
+	eq("recovered Valor credits the caster", actor(p, 2).valor_given, 200)
+	eq("the caster is resolved once", resolverCalls - before, 1)
+	eq("the original application time is preserved", p._buffOpen[1][700].sinceMs, 123)
+	visible = false
+	p:SetValorSplit(false)
+	p:SetValorSplit(true)
+	p:SetValorSplit(false)
+	visible = true
+	p:_syncBuffs(1)
+	eq("disabling cancels the pending check", resolverCalls - before, 1)
+end
+
+print("== a toggle confirms the live instance without forgetting its source ==")
+do
+	local p, e = newParser()
+	local ids = {820}
+	p.buffIdsScanner = function() return ids end
+	local function toggle()
+		p:SetValorSplit(false)
+		p:SetValorSplit(true)
+	end
+	casterOf[820] = 2
+	e:Fire(BUFF_ON, {objectId = 1, buffId = 820, resourceId = RES, buffName = VALOR})
+	casterOf[820] = nil
+	toggle()
+	hit(e, 1, 1000)
+	eq("the same buff still credits the bard", (actor(p, 2) or {}).valor_given, 200)
+	casterOf[820] = 3
+	toggle()
+	eq("fresh caster overrides the original", p._valorCaster[1], 3)
+	ids, casterOf[820] = nil, nil
+	toggle()
+	eq("unreadable list delays the split", p._valorKey[1], nil)
+	ids = {820}
+	p:_syncBuffs(1)
+	eq("visibility restores the confirmed replacement", p._valorCaster[1], 3)
+	hit(e, 1, 1000)
+	eq("the new caster gets only the later hit", (actor(p, 3) or {}).valor_given, 200)
+	eq("no unidentified share", actor(p, 1).valor_from["?"], nil)
+	ids = {}
+	toggle()
+	ids = {820}
+	p:_syncBuffs(1)
+	eq("a missing instance cannot come back from the cache", p._valorKey[1], nil)
+end
+
+print("== observations belong to one buff instance even with the split off ==")
+do
+	local p, e = newParser({valorSplit = false, buffScanner = function(id)
+		if id == 1 then return {{key = 830, name = VALOR, resourceId = RES, caster = 2}} end
+	end})
+	local before = resolverCalls
+	e:Fire(BUFF_ON, {objectId = 1, buffId = 831, resourceId = RES, buffName = VALOR, casterId = 1})
+	eq("no extra caster read while disabled", resolverCalls, before)
+	p.buffIdsScanner = function() return {830, 831} end
+	p:SetValorSplit(true)
+	eq("the initial scan retained its source", p._buffOpen[1][830].casterId, 2)
+	eq("the event retained its own source", p._buffOpen[1][831].casterId, 1)
+	e:Fire(BUFF_OFF, {objectId = 1, buffId = 831})
+	p:SetValorSplit(false)
+	e:Fire(BUFF_ON, {objectId = 1, buffId = 831, resourceId = RES, buffName = VALOR})
+	casterOf[830] = 2
+	p:SetValorSplit(true)
+	eq("neither a removed nor an overlapping caster is reused", p._buffOpen[1][831].casterId, nil)
+	e:Fire(BUFF_ON, {objectId = 1, buffId = 831, resourceId = RES, buffName = VALOR})
+	eq("refresh does not borrow the other instance's caster", p._buffOpen[1][831].casterId, nil)
+	e:Fire(BUFF_OFF, {objectId = 1, buffId = 831})
+	hit(e, 1, 1000)
+	eq("remaining instance credits its own caster", actor(p, 2).valor_given, 200)
+end
+
+print("== queued damage and heals retain their effects and caster ==")
+do
+	local selected = {[RES] = VALOR}
+	local p = Parser.New({avatarId = 1, valorName = VALOR, valorSplit = true,
+		trackedEffects = selected, tagResolver = function(tag) return tag, false end})
+	p:SetRoster({"Hero", "Bard", "Mage"})
+	local tags = {"Curse"}
+	local function queue()
+		p:OnDamage({sourceId = 1, targetId = 50, amount = 100, targetTags = tags})
+		p:OnHeal({sourceId = 1, targetId = 1, heal = 90})
+	end
+	queue()
+	p:OnBuffAdded({objectId = 1, buffId = 9, resourceId = RES, buffName = VALOR, casterId = 2})
+	queue()
+	p:OnBuffAdded({objectId = 1, buffId = 9, resourceId = RES, buffName = VALOR, casterId = 3})
+	p:OnBuffRemoved({objectId = 1, buffId = 9})
+	selected[RES] = nil
+	p:SetTrackedEffects(nil)
+	p:SetValorSplit(false)
+	queue()
+	p:SetTrackedEffects({Other = true})
+	tags[1] = "Changed"
+	p:StartFight()
+	local player = p:GetCombat().detail.players.Hero
+	for attr = 1, 2 do
+		local counts = player.coverage[attr]
+		eq("only the second queued event had Valor " .. attr, counts[RES].hits, 1)
+		eq("only two events were tracked " .. attr, counts[RES].total, 2)
+		eq("new selection starts after the queue " .. attr, counts.Other, nil)
+	end
+	eq("the original caster retains the credit", actor(p, 2).valor_given, 20)
+	eq("a later caster receives no credit", actor(p, 3), nil)
+	eq("target tags are copied from the original event", player.tags.counts.Curse, 3)
+end
+
 print("== on: the share above the base, on both actors ==")
 local parser, engine = newParser()
 casterOf[701] = 2

@@ -36,7 +36,6 @@ dofile("Scripts/window/window.lua")
 
 local MDM = _G.MDM
 
-MDM.GetOrderNumber = function() return 0 end   -- exact totals
 
 local fails, checks = 0, 0
 local function eq(label, got, want)
@@ -125,8 +124,7 @@ eq("row 3 gone after the switch", ui.row(win, 3), nil)
 
 --------------------------------------------------------------------------------
 print("== seed-only (target) actors are filtered out ==")
--- A target-only actor (a mob the group hit) carries just the tiny GetOrderNumber seed in
--- .total, here simulated as a sub-1 value. It must NOT render as a "0 (0)" row.
+-- Old saves can contain a fraction in .total for target-only actors.
 addDamage(99, "SwampFire", 0.0007)
 win:SetAttribute(MDM.attributes.damage)
 win:Refresh()

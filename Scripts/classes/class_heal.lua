@@ -8,18 +8,17 @@ local class_type = MDM.attributes.heal
 local container_heal = MDM.container_type.CONTAINER_HEAL_CLASS
 
 function healingClass.NovaTabela(_, _serial, _nome)
-	local alphabetical = MDM:GetOrderNumber()
 	local newActor = {
 		tipo = class_type,
-		total = alphabetical,              -- effective healing
-		totalover = alphabetical,          -- overhealing
-		totalabsorb = alphabetical,        -- shields
-		totaldenied = alphabetical,
-		healpotion = alphabetical,
+		total = 0,              -- effective healing
+		totalover = 0,          -- overhealing
+		totalabsorb = 0,        -- shields
+		totaldenied = 0,
+		healpotion = 0,
 		custom = 0,
-		total_without_pet = alphabetical,
-		totalover_without_pet = alphabetical,
-		healing_taken = alphabetical,
+		total_without_pet = 0,
+		totalover_without_pet = 0,
+		healing_taken = 0,
 		healing_from = {},
 		iniciar_hps = false,
 		last_event = 0,

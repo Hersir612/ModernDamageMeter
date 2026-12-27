@@ -99,10 +99,12 @@ end
 -- plain data table -> live combat (real constructors: metatables, containers). Reads the
 -- current form (core/pack.lua) and the one before it — named fields under `containers`: what an
 -- older version saved is shown as it was and rewritten when its turn comes (the segment store).
+local function isPackedCombat(packed)
+	return type(packed) == "table" and (type(packed.c) == "table" or type(packed.containers) == "table")
+end
 function MDM.RestoreCombat(packed)
-	if (type(packed) ~= "table") then return nil end
+	if (not isPackedCombat(packed)) then return nil end
 	if (type(packed.c) == "table") then return MDM.RestoreRows(packed) end
-	if (type(packed.containers) ~= "table") then return nil end
 	local combat = MDM:NewCombat(false)
 	combat.start_time = packed.start_time or 0
 	combat.end_time = packed.end_time
@@ -141,9 +143,7 @@ function MDM.RestoreCombat(packed)
 						spells._ActorTable[migrateSpellKey(key, spell)] = spell
 					end
 				end
-				local idx = #container._ActorTable + 1
-				container._ActorTable[idx] = actor
-				container._NameIndexTable[actor.serial or actor.nome] = idx
+				container:AppendActor(actor)
 			end
 		end
 	end
@@ -215,6 +215,10 @@ end
 -- write failed and the store must retain the work for retry.
 MDM.FIGHT_SLOTS = 10   -- the Saved fights option goes up to this
 
+function MDM.PersistLimit(value)
+	return math.max(0, math.min(math.floor(tonumber(value) or 5), MDM.FIGHT_SLOTS))
+end
+
 function MDM.NewSegmentStore(io)
 	local store = {
 		order = {},        -- slots of the saved fights, newest first
@@ -233,8 +237,8 @@ function MDM.NewSegmentStore(io)
 		end
 		return nil
 	end
-	local function writeFight(slot, combat, seq, spellNameOf)
-		local packed = MDM.PackCombat(combat, spellNameOf)
+	local function writeFight(slot, combat, seq, spellNameOf, prepared)
+		local packed = prepared or MDM.PackCombat(combat, spellNameOf)
 		packed.seq = seq
 		if (io.set("fight" .. slot, packed) == false) then return false end
 		store.onDisk[slot] = true
@@ -257,13 +261,25 @@ function MDM.NewSegmentStore(io)
 		end
 		store.stale[slot], store.seqOf[slot] = nil, nil
 	end
+	-- A smaller limit can be committed before any of the excess slots have been
+	-- deleted. Rebuild that same cleanup queue on every login.
+	function store:LimitFights(cap)
+		cap = MDM.PersistLimit(cap)
+		-- An increase before cleanup must not bring these slots back. Keep the
+		-- highest discarded stamp for the next write of the main section.
+		local excess = self.order[cap + 1]
+		if (excess) then self.retiredSeq = self.seqOf[excess] end
+		while (#self.order > cap) do dropFight(table.remove(self.order)) end
+	end
 
 	-- The oldest layout reserved slot i and sequence n - i + 1 when it began to migrate.
 	-- Finish copying any missing slots after a restart. A separate section wins for its slot.
 	function store:Load(legacy, opts)
 		local mgr = MDM.NewSegmentManager(opts)
 		local cutoff = (opts and opts.fightResetSeq) or 0
-		self.seq = cutoff
+		-- An expired pin may be the only trace of a deleted slot. Do not assign
+		-- its identity to another fight before the main section is updated.
+		self.seq = math.max(cutoff, (opts and opts.segSeq) or 0)
 		self.overallGeneration = (opts and opts.overallGeneration) or 0
 		-- the previous layout's index: slots newest first. It orders the fights that carry no stamp.
 		local index = io.get("fights")
@@ -274,18 +290,18 @@ function MDM.NewSegmentStore(io)
 			for p, slot in ipairs(index.order) do rank[slot] = n - p + 1 end
 		end
 		local found, foundBySlot = {}, {}
+		local function candidate(slot, seq, section, stale)
+			local record = {slot = slot, seq = seq, section = section, stale = stale}
+			found[#found + 1], foundBySlot[slot] = record, record
+		end
 		for slot = 1, MDM.FIGHT_SLOTS do
 			local section = io.get("fight" .. slot)
 			if (type(section) == "table") then
 				self.onDisk[slot] = true
 				local seq = section.seq or rank[slot]
 				if (type(seq) == "number") then self.seq = math.max(self.seq, seq) end
-				-- asked BEFORE restoring: the old form's reader adopts the packed tables into the live combat
-				local stale = (section.seq == nil) or section.v ~= MDM.PACK_VERSION
-				local combat = type(seq) == "number" and seq > cutoff and MDM.RestoreCombat(section) or nil
-				if (combat) then
-					found[#found + 1] = {slot = slot, seq = seq, combat = combat, stale = stale}
-					foundBySlot[slot] = true
+				if (type(seq) == "number" and seq > cutoff and isPackedCombat(section)) then
+					candidate(slot, seq, section, section.seq == nil or section.v ~= MDM.PACK_VERSION)
 				else
 					self.orphans[#self.orphans + 1] = slot
 				end
@@ -296,19 +312,28 @@ function MDM.NewSegmentStore(io)
 			local n = math.min(#legacy.fights, MDM.FIGHT_SLOTS)
 			for slot = 1, n do
 				local seq = n - slot + 1
-				if (seq > cutoff and not foundBySlot[slot]) then
-					local combat = MDM.RestoreCombat(legacy.fights[slot])
-					if (combat) then found[#found + 1] = {slot = slot, seq = seq, combat = combat, stale = true} end
+				if (seq > cutoff and not foundBySlot[slot] and isPackedCombat(legacy.fights[slot])) then
+					candidate(slot, seq, legacy.fights[slot], true)
 				end
 			end
 		end
 		table.sort(found, function(a, b) return a.seq > b.seq end)
 		for i, f in ipairs(found) do
-			mgr.segments[i] = f.combat
 			self.order[i] = f.slot
 			self.seqOf[f.slot] = f.seq
-			if (f.stale) then self.stale[f.slot] = f.combat end
 			if (f.seq > self.seq) then self.seq = f.seq end
+		end
+		-- Older reset markers list slots to skip. Apply them before counting
+		-- the newest fights, otherwise a deleted slot could displace a valid one.
+		if (opts and type(opts.dropSlots) == "table") then self:DropSlots(opts.dropSlots) end
+		self:LimitFights(opts and opts.persistN)
+		-- Skip reconstruction of graphs and actors for slots awaiting removal.
+		for i, slot in ipairs(self.order) do
+			local record = foundBySlot[slot]
+			local combat = MDM.RestoreCombat(record.section)
+			combat.seq = record.seq
+			mgr.segments[i] = combat
+			if (record.stale) then self.stale[slot] = combat end
 		end
 		local overall = io.get("overall")
 		if (type(overall) == "table") then
@@ -380,8 +405,8 @@ function MDM.NewSegmentStore(io)
 	end
 
 	-- a fight ended: write it into a slot, at most `cap` fights kept (0 = keep none)
-	function store:SaveFight(combat, cap, spellNameOf)
-		cap = math.max(0, math.min(math.floor(tonumber(cap) or 5), MDM.FIGHT_SLOTS))
+	function store:SaveFight(combat, cap, spellNameOf, prepared)
+		cap = MDM.PersistLimit(cap)
 		local keep = (combat and not (combat.IsEmpty and combat:IsEmpty())) and cap > 0
 		local retain = keep and cap - 1 or cap
 		local slot
@@ -389,8 +414,8 @@ function MDM.NewSegmentStore(io)
 			slot = self.order[cap] or freeSlot()
 			if (not slot) then return false, false end
 			local seq = self.seq + 1
-			if (not writeFight(slot, combat, seq, spellNameOf)) then return false, true end
-			self.seq, self.seqOf[slot] = seq, seq
+			if (not writeFight(slot, combat, seq, spellNameOf, prepared)) then return false, true end
+			self.seq, self.seqOf[slot], combat.seq = seq, seq, seq
 		end
 		while (#self.order > retain) do
 			local old = table.remove(self.order)

@@ -47,6 +47,7 @@ local function afterReset()
 	local w = MDM.window
 	if (w and not combat) then
 		w:SetCombat(nil)
+		w:SetPinned(nil)
 		w:Render({})
 		w:SetHeaderText("00:00  -  " .. L.RESET_TAG)
 	end

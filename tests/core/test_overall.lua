@@ -24,7 +24,6 @@ dofile("Scripts/core/pack.lua")
 local Engine = dofile("tests/mock/engine_mock.lua")
 
 local MDM = _G.MDM
-MDM.GetOrderNumber = function() return 0 end
 local Parser = MDM.Parser
 
 local fails, checks = 0, 0
@@ -148,23 +147,17 @@ end
 
 --------------------------------------------------------------------------------
 print("== a seed-only actor does not reach the overall ==")
--- Every numeric actor field is seeded with a GetOrderNumber fraction, so the old `total > 0` gate
--- was true for every actor the engine ever created — in game (seed stubbed to 0 here) the overall
--- grew a row per mob ever seen. The gate now asks for a real amount, while still keeping an actor
--- that ONLY took damage.
+-- Legacy saves can contain small ordering fractions even on otherwise empty rows.
 do
-	local seedSaved = MDM.GetOrderNumber
-	MDM.GetOrderNumber = function() return 0.001234 end
 	local fight = MDM:NewCombat(false)
 	local victim = fight:DamageContainer():GetOrCreateActor(9, "Victim", nil, true)
 	victim.damage_taken = victim.damage_taken + 4000
-	fight:DamageContainer():GetOrCreateActor(10, "Bystander", nil, true)   -- nothing but seeds
+	fight:DamageContainer():GetOrCreateActor(10, "Bystander", nil, true).total = 0.001234
 	fight:SetStartTime(0); fight:SetEndTime(10)
 	local ov = MDM:NewCombat(false)
 	ov:Merge(fight)
 	eq("taken-only actor still merges", ov:DamageContainer():GetActor("Victim") ~= nil, true)
 	eq("seed-only actor is dropped", ov:DamageContainer():GetActor("Bystander"), nil)
-	MDM.GetOrderNumber = seedSaved
 end
 
 --------------------------------------------------------------------------------

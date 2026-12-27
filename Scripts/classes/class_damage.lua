@@ -20,16 +20,15 @@ end
 
 -- called by the actor container as funcao_de_criacao(nil, serial, nome)
 function damageClass.NovaTabela(_, _serial, _nome)
-	local alphabetical = MDM:GetOrderNumber()
 	local newActor = {
 		tipo = class_type,
-		total = alphabetical,
+		total = 0,
 		total_extra = 0,
-		totalabsorbed = alphabetical,
-		avoidable_damage_taken = alphabetical,
-		total_without_pet = alphabetical,
+		totalabsorbed = 0,
+		avoidable_damage_taken = 0,
+		total_without_pet = 0,
 		custom = 0,
-		damage_taken = alphabetical,
+		damage_taken = 0,
 		damage_from = {},
 		avoidable_damage = {},
 		damage_from_players = {},
@@ -48,7 +47,6 @@ function damageClass.NovaTabela(_, _serial, _nome)
 		targets = {},                  -- [targetName] = amount
 		-- the Valor split (parser _creditValor; the option off writes none of it): the part of
 		-- total a support's buff added, and who gave it / whom this actor's own buff gave it to.
-		-- Plain zeros, not the sort seed: no mode ranks by them
 		valor_recv = 0,
 		valor_from = {},               -- [supportName] = amount of valor_recv ("?" = caster unknown)
 		valor_given = 0,               -- what this actor's Valor added to OTHERS' total (not in its own)

@@ -12,15 +12,6 @@ local markDirty = MDM.SaveQueue.markDirty
 -- to the one used last (Details! sub_atributo_last)
 ---@type table<number, number>
 MDM._lastSub = {}
-local function saveView()
-	local cfg = MDM._cfgMain
-	if (MDM.window) then cfg.viewAttr, cfg.viewSub = MDM.window.attribute, MDM.window.sub end
-	cfg.segMode, cfg.segIndex = MDM._savedSegment()
-	cfg.lastSub1, cfg.lastSub2, cfg.lastSub4 = MDM._lastSub[1], MDM._lastSub[2], MDM._lastSub[4]
-	cfg.locked = MDM._locked
-	markDirty("main")
-end
-
 -- Which fight the meter shows. A fight of the history is held by REFERENCE, not by its position:
 -- the history shifts by one at every pull, and a window pinned to "the fight before last" by number
 -- would silently move to another fight. kind: "current" (whatever is being fought, or was last),
@@ -37,6 +28,22 @@ local function segIndexOf(combat)
 	end
 	return nil
 end
+-- The current fight is already first on disk when it is still outside the
+-- history in memory. Persist only the slot's committed stamp, never its position.
+local function saveSegment()
+	local cfg, sel = MDM._cfgMain, MDM._seg
+	cfg.segMode = (sel.kind == "overall") and "overall" or "seg"
+	cfg.segSeq = (sel.kind == "fight" and segIndexOf(sel.combat)) and sel.combat.seq or nil
+	cfg.segIndex = nil
+	markDirty("main")
+end
+local function saveView()
+	local cfg = MDM._cfgMain
+	if (MDM.window) then cfg.viewAttr, cfg.viewSub = MDM.window.attribute, MDM.window.sub end
+	cfg.lastSub1, cfg.lastSub2, cfg.lastSub4 = MDM._lastSub[1], MDM._lastSub[2], MDM._lastSub[4]
+	cfg.locked = MDM._locked
+	saveSegment()
+end
 local function activeCombat()
 	local p = MDM.parser
 	if (not p) then return nil end
@@ -46,6 +53,7 @@ local function activeCombat()
 	if (sel.kind == "fight") then
 		if (segIndexOf(sel.combat)) then return sel.combat end
 		sel.kind, sel.combat = "current", nil
+		saveSegment()
 	end
 	local c = seg:GetCurrent()
 	-- "current" can be a freshly-rotated empty segment (a new fight just opened, or a stray event
@@ -90,11 +98,21 @@ function MDM.StepSegment(dir, ring)
 	end
 	MDM.SelectSegmentIndex(pos)
 end
--- how the selection is written to the config: a position, taken at the moment of the write
-function MDM._savedSegment()
-	local sel = MDM._seg
-	if (sel.kind == "overall") then return "overall", 0 end
-	return "seg", (sel.kind == "fight") and segIndexOf(sel.combat) or 0
+local function restoreSegment(cfg)
+	if (cfg.segMode == "overall") then
+		MDM.SelectSegment("overall")
+	elseif (cfg.segSeq ~= nil) then
+		for _, combat in ipairs(MDM.parser:GetSegments():GetSegments()) do
+			if (combat.seq == cfg.segSeq) then MDM.SelectSegment("fight", combat) return end
+		end
+		MDM.SelectSegment("current")
+		saveSegment()
+	else
+		-- Old versions saved only a position. Resolve it once, then pin its stamp.
+		local index = tonumber(cfg.segIndex) or 0
+		MDM.SelectSegmentIndex(index)
+		if (index > 0) then saveSegment() end
+	end
 end
 
 -- the segment's name in the header: which one, and whom it was against (the fight's main target,
@@ -124,4 +142,5 @@ local function fightList()
 	return out
 end
 
-MDM.Selection = {saveView = saveView, segIndexOf = segIndexOf, activeCombat = activeCombat, segmentLabel = segmentLabel, fightList = fightList}
+MDM.Selection = {saveView = saveView, saveSegment = saveSegment, restoreSegment = restoreSegment,
+	segIndexOf = segIndexOf, activeCombat = activeCombat, segmentLabel = segmentLabel, fightList = fightList}

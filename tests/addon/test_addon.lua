@@ -149,7 +149,6 @@ boot.load{}
 
 local MDM = _G.MDM
 
-MDM.GetOrderNumber = function() return 0 end   -- exact totals (actors created on first hit, below)
 
 local fails, checks = 0, 0
 local function eq(label, got, want)
@@ -496,7 +495,8 @@ FIRE("EVENT_OBJECT_BUFF_ADDED", {objectId = 1, buffId = 7, buffName = {ws = "Mig
 clockMs = clockMs + 4000
 FIRE("EVENT_OBJECT_BUFF_REMOVED", {objectId = 1, buffId = 7})
 local bu = MDM.parser:GetCombat().buff_uptime["Hero"]
-eq("uptime recorded from WS-named buff", bu and bu["Might"] and bu["Might"].ms, 4000)
+eq("uptime by resource from GetBuffInfo when the event lacks it", bu and bu[900] and bu[900].ms, 4000)
+eq("the localized name is kept for display", bu and bu[900] and bu[900].name, "Might")
 
 --------------------------------------------------------------------------------
 print("== EVENT_INTERFACE_TOGGLE hides/shows the UI (cutscene parity) ==")
@@ -788,6 +788,33 @@ do
 end
 
 --------------------------------------------------------------------------------
+print("== toggling a live self-cast Valor keeps the full bar after a missing caster read ==")
+do
+	local getBuffs = object.GetBuffs
+	object.GetBuffs = function(id) return id == 1 and {7800} or {} end
+	local toggle = MDM.options._rows[11].btn
+	ui.press(toggle)
+	inCombatFlag = true
+	FIRE("EVENT_OBJECT_COMBAT_STATUS_CHANGED", {inCombat = true, objectId = 1})
+	FIRE("EVENT_OBJECT_BUFF_ADDED", {objectId = 1, buffId = 7800, resourceId = 5151,
+		buffName = {ws = L.BUFF_VALOR}, casterId = 1})
+	ui.press(toggle)
+	ui.press(toggle)
+	FIRE("EVENT_UNIT_DAMAGE_RECEIVED", {sourceId = 1, targetId = 50, amount = 1000, spellId = 100})
+	FIRE("EVENT_SECOND_TIMER", {})
+	RUN_DELAYED()
+	eq("self-cast keeps all damage", ui.amount(MDM.window, 1), 1000)
+	eq("no second segment from an unknown source", ui.own(MDM.window, 1), nil)
+	FIRE("EVENT_OBJECT_BUFF_REMOVED", {objectId = 1, buffId = 7800})
+	object.GetBuffs = getBuffs
+	ui.press(toggle)
+	inCombatFlag = false
+	FIRE("EVENT_OBJECT_COMBAT_STATUS_CHANGED", {inCombat = false, objectId = 1})
+	for _ = 1, 9 do FIRE("EVENT_SECOND_TIMER", {}) end
+	local saved = MDM.RestoreCombat(MDM.PackCombat(MDM.parser:GetCombat()))
+	eq("no phantom share after reload", saved:GetActor(1, "Hero").valor_recv, 0)
+end
+
 print("== the death watch: slash commands, counting, persistence ==")
 do
 	_G.common.GetLocalDateTime = function() return {d = 25, m = 9, h = 21, min = 5} end
@@ -850,7 +877,6 @@ do
 	p:StartFight()
 	FIRE("EVENT_UNIT_DAMAGE_RECEIVED", {sourceId = 1, targetId = 777, amount = 5000, spellId = 100, sourceName = "Hero"})
 	p:StopFight()
-	for _ = 1, 2 do FIRE("EVENT_SECOND_TIMER", {}) end   -- the journal entry and the slot's write are the tick after the close's
 	eq("the boss fight is in the journal", #MDM._bosses, before + 1)
 	eq("newest first, with the ranking", MDM._bosses[1].top[1] and MDM._bosses[1].top[1].n, "Hero")
 	for _ = 1, 16 do FIRE("EVENT_SECOND_TIMER", {}) end   -- the journal is written when it is quiet
@@ -897,6 +923,8 @@ do
 	local logged = {}
 	_G.common.LogInfo = function(_, text) logged[#logged + 1] = text end
 	_G.common.GetLocalDateTimeMs = function() return 1700000000000 + clockMs end
+	-- Expire the probe scenario's pre-fight queue before counting this one hit.
+	for _ = 1, 3 do FIRE("EVENT_SECOND_TIMER", {}) end
 	FIRE("EVENT_UNKNOWN_SLASH_COMMAND", {text = "/mdm perf on"})
 	inCombatFlag = true
 	FIRE("EVENT_OBJECT_COMBAT_STATUS_CHANGED", {inCombat = true, objectId = 1})
@@ -908,6 +936,7 @@ do
 	local line = logged[2] or ""
 	eq("the fight's end is reported", line:find("fight end:", 1, true) ~= nil, true)
 	eq("...the fight's slot write is queued", line:find("slot write queued", 1, true) ~= nil, true)
+	eq("combat load summarized", line:find("damage peak/tick 1, actors 2, valor shares 0", 1, true) ~= nil, true)
 	local saved = logged[3] or ""
 	eq("the fight's write is a line of its own", saved:find("fight saved:", 1, true) ~= nil, true)
 	eq("one section written: the fight", saved:find("1 sections", 1, true) ~= nil, true)
@@ -932,6 +961,7 @@ do
 	eq("...section by section", size:find("overall %d+") ~= nil and size:find("fight1 %d+") ~= nil, true)
 	FIRE("EVENT_UNKNOWN_SLASH_COMMAND", {text = "/mdm perf off"})
 	eq("off again", logged[#logged]:find("off", 1, true) ~= nil, true)
+	eq("no combat counters while off", MDM.parser.traffic, nil)
 end
 
 --------------------------------------------------------------------------------
@@ -1007,7 +1037,7 @@ do
 	FIRE("EVENT_SECOND_TIMER", {})
 	eq("a new pull does not move the window off its fight", MDM.window.combat, pinned)
 	eq("...which is now two back", segs:GetSegment(2), pinned)
-	eq("...and saved as a position taken at the write", select(2, MDM._savedSegment()), 2)
+	eq("...and no position is saved while it waits for a slot", MDM._cfgMain.segIndex, nil)
 	FIRE("EVENT_UNKNOWN_SLASH_COMMAND", {text = "/mdm next"})
 	eq("newer: the fight between it and the current one", MDM.window.combat, segs:GetSegment(1))
 	FIRE("EVENT_UNKNOWN_SLASH_COMMAND", {text = "/mdm next"})
@@ -1480,6 +1510,45 @@ do
 	eq("all: the meter is empty", MDM.window.combat, nil)
 	eq("all: the breakdown closed", MDM._breakdownActor, nil)
 
+	print("== the boss journal is independent of the slot, reset and later options ==")
+	local p, quality = MDM.parser, MDM.parser.qualityResolver
+	p.qualityResolver = function() return MDM.BOSS_RANK_MIN end
+	for _, delay in ipairs({0, 3}) do
+		local count = #MDM._bosses
+		pull(300 + delay)
+		quiet(delay)
+		MDM.Actions.reset("fights")
+		quiet(14)
+		eq("one journal entry after a reset at tick " .. delay, #MDM._bosses, count + 1)
+		local journal = MDM.UnpackBossLog(cfgStore.MDM_bosses)
+		eq("its snapshot reached disk", journal[1].top[1].a, 300 + delay)
+		eq("no fight slot survived the reset", fightSections(), 0)
+	end
+	local split, roster = MDM._opt.valorSplit, p.roster
+	MDM._opt.valorSplit = true
+	MDM.Settings.applyOptions()
+	p:SetRoster({[1] = "Hero", [2] = "Ally"})
+	p:StartFight()
+	p:OnBuffAdded({objectId = 1, buffId = 9900, resourceId = 5151, buffName = L.BUFF_VALOR, casterId = 2})
+	p:OnDamage({sourceId = 1, targetId = 88, amount = 1000, spellId = 100, targetName = "Boss"})
+	p:OnDamage({targetId = 1, sequenceId = 92, amount = 10, spellId = 101})
+	p:StopFight()
+	local entry = MDM._bosses[1]
+	eq("the support is already in the snapshot", entry.top[2] and entry.top[2].n, "Ally")
+	MDM._opt.valorSplit = false
+	MDM.Settings.applyOptions()
+	p:OnSourceUpdate("dmg", {targetId = 1, sequenceId = 92, sourceId = 88, sourceName = "Boss", isFinalEvent = true})
+	eq("a late source update keeps the same journal entry", MDM._bosses[1], entry)
+	quiet(14)
+	local journal = MDM.UnpackBossLog(cfgStore.MDM_bosses)
+	eq("the support's original share reached disk", journal[1].top[2] and journal[1].top[2].a, 200)
+	p:OnBuffRemoved({objectId = 1, buffId = 9900})
+	p:SetRoster(roster)
+	p.qualityResolver, MDM._opt.valorSplit = quality, split
+	MDM.Settings.applyOptions()
+	MDM.Actions.reset("all")
+	quiet(14)
+
 	pull(80)
 	quiet(14)
 	local savedMain = {}
@@ -1599,4 +1668,126 @@ do
 end
 
 --------------------------------------------------------------------------------
+print("== a removal notification before the roster changes, with and without an object id ==")
+do
+	local oldGroup, oldRaid = group.GetMembers, raid
+	for _, kind in ipairs({"GROUP", "RAID"}) do
+		local members
+		_G.group.GetMembers = function() return members end
+		_G.raid = {IsExist = function() return kind == "RAID" end, GetMembers = function() return {members} end}
+		for _, params in ipairs({{name = {ws = "Ally"}}, {id = 2, name = {ws = "Ally"}}}) do
+			members = {{id = 2, name = {ws = "Ally"}}}
+			FIRE("EVENT_" .. kind .. "_MEMBER_ADDED", members[1])
+			FIRE("EVENT_SECOND_TIMER", {})
+			FIRE("EVENT_SECOND_TIMER", {})
+			eq(kind .. " subscribed before removal", MDM.parser._buffPE[2], true)
+			FIRE("EVENT_" .. kind .. "_MEMBER_REMOVED", params)
+			eq(kind .. " the list was stale at removal", MDM.parser.roster[2], "Ally")
+			members = {}
+			FIRE("EVENT_SECOND_TIMER", {})
+			FIRE("EVENT_SECOND_TIMER", {})
+			eq(kind .. " removed on recheck", MDM.parser.roster[2], nil)
+			eq(kind .. " personal events released", MDM.parser._buffPE[2], nil)
+			local registered = 0
+			for _, r in ipairs(regs) do
+				if (r.f and (r.f.sourceId == 2 or r.f.targetId == 2 or r.f.sourceMasterId == 2 or r.f.id == 2)) then
+					registered = registered + 1
+				end
+			end
+			eq(kind .. " combat and follower handlers released", registered, 0)
+		end
+	end
+	_G.group.GetMembers, _G.raid = oldGroup, oldRaid
+	FIRE("EVENT_RAID_CHANGED", {})
+end
+
+print("== repeated perf on preserves a running fight's counters ==")
+do
+	MDM.Actions.reset("all")
+	inCombatFlag = true
+	FIRE("EVENT_UNKNOWN_SLASH_COMMAND", {text = "/mdm perf on"})
+	FIRE("EVENT_OBJECT_COMBAT_STATUS_CHANGED", {inCombat = true, objectId = 1})
+	local function damage()
+		FIRE("EVENT_UNIT_DAMAGE_RECEIVED", {sourceId = 1, targetId = 50, targetName = "Boss", amount = 100, spellId = 100})
+	end
+	damage()
+	FIRE("EVENT_SECOND_TIMER", {})
+	FIRE("EVENT_UNKNOWN_SLASH_COMMAND", {text = "/mdm perf on"})
+	eq("kept the peak", MDM.parser.traffic.peak, 1)
+	damage()
+	FIRE("EVENT_UNKNOWN_SLASH_COMMAND", {text = "/mdm perf on"})
+	damage()
+	eq("kept the current tick", MDM.parser.traffic.hits, 2)
+	FIRE("EVENT_UNKNOWN_SLASH_COMMAND", {text = "/mdm perf off"})
+	eq("off releases counters", MDM.parser.traffic, nil)
+	inCombatFlag = false
+	MDM.parser:StopFight()
+end
+
+print("== reopening the breakdown from the meter and navigating back from the overall ==")
+do
+	local w, bd = MDM.window, MDM.breakdown
+	MDM.Actions.setMode(1, 1)
+	ui.click(w, 1)
+	ui.press(bd._tabs.spells)
+	ui.click(w, 1)
+	MDM.Actions.setMode(1, 3)
+	ui.click(w, 1)
+	eq("taken on the boss", bd.bmode, "taken")
+	ui.click(w, 1)
+	MDM.Actions.setMode(1, 1)
+	ui.click(w, 1)
+	eq("regular row leaves taken", bd.bmode, "spells")
+	eq("the player's own spell", ui.amount(bd, 1), 300)
+	ui.press(bd._tabs.targets)
+	ui.click(w, 1)
+	MDM.Actions.setMode(1, 3)
+	ui.click(w, 1)
+	ui.click(bd, 1)
+	eq("opened a source's spells", bd.bmode, "takenspells")
+	ui.click(w, 1)
+	MDM.Actions.setMode(1, 1)
+	ui.click(w, 1)
+	eq("the previous ordinary tab is restored", bd.bmode, "targets")
+	eq("the target is from Hero", ui.name(bd, 1), "Boss")
+	local current, hero = w.combat, MDM._breakdownActor
+	local overall = MDM.parser:GetSegments():GetOverall()
+	local function pick(label)
+		ui.press(bd._nav.segment)
+		MDM.menu:ClickRow(1, menuRow(1, label))
+	end
+	pick(L.SEG_OVERALL)
+	eq("current to overall", bd.combat, overall)
+	local group = current:DamageContainer()
+	group:GetOrCreateActor(81, "Hero", nil, true, false)
+	pick(L.SEG_CURRENT)
+	eq("overall to current ignores a nonmember namesake", MDM._breakdownActor, hero)
+	pick(L.SEG_OVERALL)
+	group:GetOrCreateActor(82, "Hero", nil, true, true)
+	pick(L.SEG_CURRENT)
+	eq("an ambiguous group name leaves the fight unchanged", bd.combat, overall)
+	ui.press(bd.closeBtn)
+end
+
+print("== a full reset detaches the pinned bar too ==")
+do
+	MDM.Actions.reset("all")
+	local w = MDM.window
+	MDM.parser:StartFight()
+	for i = 1, w.visibleRows + 1 do
+		FIRE("EVENT_UNIT_DAMAGE_RECEIVED", {sourceId = 1, targetId = 100 + i, targetName = "Mob" .. i, amount = i + 1})
+	end
+	FIRE("EVENT_UNIT_DAMAGE_RECEIVED", {sourceId = 50, targetId = 1, amount = 1})
+	MDM.Actions.setMode(1, 3)
+	local pin = ui.pin(w)
+	eq("Hero is pinned outside the visible rows", ui.onScreen(pin), true)
+	MDM.Actions.reset("all")
+	w:PollPinned()
+	eq("list empty", w.shownCount, 0)
+	eq("pin hidden", ui.onScreen(pin), false)
+	eq("pin rank cleared", w._pinIndex, nil)
+	ui.press(pin._hit)
+	eq("a stale click cannot reopen the old breakdown", MDM._breakdownActor, nil)
+end
+
 boot.done(checks, fails)

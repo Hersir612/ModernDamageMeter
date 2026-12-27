@@ -395,7 +395,11 @@ function MDM.CreateBarList(DF, parent, opts)
 	end
 	local resizeRow   -- defined below, with Resize
 	local function hidePin()
-		if (pin and pinShown) then pinShown = false; pin:Hide() end
+		if (pin and pinShown) then
+			pinShown = false
+			pin._entry, pin._index = nil, nil
+			pin:Hide()
+		end
 	end
 	-- the first row in sight, from how far the container is scrolled (the engine's own number,
 	-- taken as a share of its maximum: its unit is not documented); 1 when it cannot be asked —
@@ -640,6 +644,24 @@ local function modeOf(attribute, sub) return (MODES[attribute] and MODES[attribu
 -- not take the given part — it is already in the members' totals. Off: the rows as before.
 MDM.valorSplit = false
 
+-- A live container is indexed by object id, the overall and saved fights by name.
+-- An object id can be reused and a name index holds only the last namesake.
+function MDM.FindMeterActor(combat, attribute, was)
+	local container = combat:GetContainer(attribute)
+	if (not container) then return end
+	local actor = was.serial and container:GetActor(was.serial)
+	if (actor and actor.nome == was.nome and (not actor.grupo) == (not was.grupo)) then return actor end
+	if (not was.nome) then return end
+	local found
+	for _, candidate in ipairs(container._ActorTable) do
+		if (candidate.nome == was.nome and (not candidate.grupo) == (not was.grupo)) then
+			if (found) then return end
+			found = candidate
+		end
+	end
+	return found
+end
+
 -- Shared by the meter window's Refresh and /mdm report: build the sorted row
 -- list for (combat, attribute, sub). Returns entries, raidTotal, mode, combatTime.
 -- The window re-runs BuildMeterEntries three times a second in a live fight (window/refresh.lua,
@@ -656,7 +678,30 @@ local entryBuf = {}
 -- held the actor (e.actor), and a weak key that its own value refers to is never collected in this
 -- Lua. A pool is swept when the overall's pruning leaves it with more entries than actors.
 local entryPools = setmetatable({}, {__mode = "k"})
-local function byValueDesc(a, b) return a.value > b.value end
+local function byValueDesc(a, b)
+	local av, bv = a.value, b.value
+	if (av ~= bv) then return av > bv end
+	if (a.name ~= b.name) then return a.name < b.name end
+	return a._order < b._order
+end
+
+-- A spell's targets are keyed by display name, including in saved fights.
+-- Match that scope in the two taken lists. Leave the actors and outgoing
+-- rankings alone and sum before sorting, formatting and cutting the rows.
+local function groupTaken(entries, count)
+	local byName, n = {}, 0
+	for i = 1, count do
+		local entry = entries[i]
+		local row = byName[entry.name]
+		if (row) then
+			row.value = row.value + entry.value
+		else
+			n = n + 1
+			entries[n], byName[entry.name] = entry, entry
+		end
+	end
+	return n
+end
 -- an entry's right-hand text: the amount, and the rate beside it in a rate mode. Rebuilt only when
 -- the digits it shows moved (numberKey): a live rate changes with every tick, its text seldom.
 local function stampRight(e, rateDivisor)
@@ -669,12 +714,15 @@ local function stampRight(e, rateDivisor)
 	end
 	return e.right
 end
-local function poolFor(combat)
+local function poolFor(combat, classIcon)
 	local pool = entryPools[combat]
-	if (not pool) then pool = {n = 0, by = {}}; entryPools[combat] = pool end
+	if (not pool or pool.iconOf ~= classIcon) then
+		pool = {n = 0, by = {}, iconOf = classIcon}
+		entryPools[combat] = pool
+	end
 	local live = #combat[1]._ActorTable + #combat[2]._ActorTable + #combat[4]._ActorTable
 	if (pool.n > 2 * live + 32) then
-		local fresh = {n = 0, by = {}}
+		local fresh = {n = 0, by = {}, iconOf = classIcon}
 		for attr = 1, 4 do
 			for _, actor in ipairs(combat[attr]._ActorTable) do
 				local e = pool.by[actor]
@@ -705,18 +753,17 @@ function MDM.BuildMeterEntries(combat, attribute, sub, now, formatN)
 		MDM.healingClass:ContainerRefreshHps(combat[2]._ActorTable, combatTime)
 	end
 	local container = combat:GetContainer(attribute)
-	local pool = poolFor(combat)
 	local classIcon = MDM.ClassIcon
+	local pool = poolFor(combat, classIcon)
 	local buf, n, raidTotal = entryBuf, 0, 0
 	-- the Valor split: the row's value is total + what this actor's Valor gave, its own share total -
 	-- what it received; in the DPS mode both over the fight's clock, as last_dps is for a group actor
-	local split = (MDM.valorSplit and mode.valor) and true or false
+	local split = MDM.valorSplit and mode.valor
 	local perSecond = (field == "last_dps")
-	for _, actor in ipairs(container._ActorTable) do
-		-- read the mode's field; >= 1 filters seed-only actors (every field is seeded with a
-		-- tiny GetOrderNumber fraction for sort stability — see class_damage/class_heal).
+	local by, groupOnly = pool.by, mode.groupOnly
+	for index, actor in ipairs(container._ActorTable) do
 		local plain = actor[field] or 0
-		if (mode.groupOnly and not actor.grupo) then plain = 0 end
+		if (groupOnly and not actor.grupo) then plain = 0 end
 		local v, own = plain, nil
 		if (split and actor.grupo) then
 			local given, recv = actor.valor_given or 0, actor.valor_recv or 0
@@ -728,17 +775,16 @@ function MDM.BuildMeterEntries(combat, attribute, sub, now, formatN)
 		end
 		if (v >= 1) then
 			raidTotal = raidTotal + plain
-			local by = pool.by
 			local e = by[actor]
-			if (not e) then e = {actor = actor}; by[actor] = e; pool.n = pool.n + 1 end
+			if (not e) then e = {actor = actor, _order = index}; by[actor] = e; pool.n = pool.n + 1 end
 			e.value = v
 			e.own = own   -- nil: one segment
 			e.name = actor.nome or "?"
 			-- the colour and the class icon follow the class, which an actor changes once at most
 			-- (the first event that resolves it)
 			local classe = actor.classe
-			if (e._classe ~= classe or e._iconOf ~= classIcon) then
-				e._classe, e._iconOf = classe, classIcon
+			if (e._classe ~= classe) then
+				e._classe = classe
 				e.color = classColorFor(classe)   -- nil -> Render falls back to ROW_COLORS
 				e.icon = (classIcon and classe) and classIcon(classe) or nil
 			end
@@ -747,6 +793,7 @@ function MDM.BuildMeterEntries(combat, attribute, sub, now, formatN)
 			buf[n] = e
 		end
 	end
+	if (field == "damage_taken" or field == "healing_taken") then n = groupTaken(buf, n) end
 	for i = #buf, n + 1, -1 do buf[i] = nil end   -- drop stale trailing refs so #buf / ipairs see exactly n
 	table.sort(buf, byValueDesc)
 	-- Reports format the entries they return. The meter passes 0 and formats when a row is filled.
@@ -992,18 +1039,22 @@ function MDM.CreateMeterWindow(DF, parent, opts)
 		-- leaving entry.name pure for the hover/tooltip path (which keys off entry.actor anyway).
 		-- showRank is the options toggle (default on). Every entry is stamped, rank or none: the
 		-- entries are shared with the report and the comparison, which never touch the rank.
-		local showRank = (self.showRank ~= false)
-		for i, e in ipairs(entries) do e.rank = showRank and i or nil end
+		if (self.showRank ~= false) then
+			for i = 1, #entries do entries[i].rank = i end
+		else
+			for i = 1, #entries do entries[i].rank = nil end
+		end
 		-- "Always show me" (Details!): the player's row stays in sight, on the window's last row,
 		-- with the rank it earned. The player is told by unit id, or by name in a fight restored
 		-- from another session (its actors are keyed by name). It is a row of its own laid over the
 		-- last one (SetPinned: it stays put while the list scrolls under it).
 		local vis = self.visibleRows or 0
 		local meAt
-		if (self.showMe and vis >= 1 and (self.meId ~= nil or self.meName)) then
+		local meId, meName = self.meId, self.meName
+		if (self.showMe and vis >= 1 and (meId ~= nil or meName)) then
 			for i = 1, #entries do
 				local a = entries[i].actor
-				if (a and ((self.meId ~= nil and a.serial == self.meId) or (self.meName and a.nome == self.meName))) then meAt = i; break end
+				if ((meId ~= nil and a.serial == meId) or (meName and a.nome == meName)) then meAt = i; break end
 			end
 		end
 		local me = meAt and entries[meAt]

@@ -25,33 +25,61 @@ local function byValueDesc(a, b)
 	return tostring(a.name) < tostring(b.name)   -- equal amounts: a stable order, not pairs() order
 end
 
+-- The source drill-down selects a name. The same source can have separate
+-- records inside and outside the group, or be several identically named mobs.
+local function sourceRow(sources, byName, name)
+	local row = byName[name]
+	if (not row) then
+		row = {name = name, value = 0}
+		byName[name], sources[#sources + 1] = row, row
+	end
+	return row
+end
+
+local function addTakenSpell(spells, row, id, amount, name, school, ff)
+	local kind = ff and "friendly" or "regular"
+	local byId = row[kind]
+	if (not byId) then byId = {}; row[kind] = byId end
+	local spell = byId[id]
+	if (not spell) then
+		spell = {id = id, value = 0, source = row.name, ff = ff}
+		byId[id], spells[#spells + 1] = spell, spell
+	end
+	spell.value = spell.value + amount
+	spell.nome, spell.school = spell.nome or name, spell.school or school
+end
+
 -- Everything that hit (attr 1) or healed (attr 2) `victim` in a fight, read off the ATTACKERS:
 -- their spell tables carry .targets[victimName], and friendly fire lives in the attacker's
 -- per-friend table. Returns the sources {name, value} and the spells {name?, id, value, school,
--- source, ff}, both unsorted. Shared with the breakdown's taken view.
+-- source, ff}, both unsorted, plus the total received under that target name.
+-- Shared with the breakdown's taken view.
 function MDM.TakenFrom(combat, attr, victim)
-	local sources, spells = {}, {}
+	local sources, spells, byName = {}, {}, {}
 	local container = combat and combat:GetContainer(attr or 1)
+	local field = attr == 2 and "healing_taken" or "damage_taken"
+	local taken = 0
 	for _, src in ipairs((container and container._ActorTable) or {}) do
-		local sum = 0
+		if (src.nome == victim) then taken = taken + (src[field] or 0) end
+		local row
 		for spellId, sp in pairs(src.spells._ActorTable) do
 			local amt = sp.targets and sp.targets[victim]
 			if (amt and amt > 0) then
-				sum = sum + amt
-				spells[#spells + 1] = {id = spellId, nome = sp.nome, value = amt, school = sp.school, source = src.nome or "?"}
+				row = row or sourceRow(sources, byName, src.nome or "?")
+				row.value = row.value + amt
+				addTakenSpell(spells, row, spellId, amt, sp.nome, sp.school)
 			end
 		end
 		local ff = src.friendlyfire and src.friendlyfire[victim]
 		if (ff and (ff.total or 0) > 0) then
-			sum = sum + ff.total
+			row = row or sourceRow(sources, byName, src.nome or "?")
+			row.value = row.value + ff.total
 			for spellId, amt in pairs(ff.spells or {}) do
-				spells[#spells + 1] = {id = spellId, nome = ff.spellNames and ff.spellNames[spellId],
-					value = amt, source = src.nome or "?", ff = true}
+				addTakenSpell(spells, row, spellId, amt, ff.spellNames and ff.spellNames[spellId], nil, true)
 			end
 		end
-		if (sum > 0) then sources[#sources + 1] = {name = src.nome or "?", value = sum} end
 	end
-	return sources, spells
+	return sources, spells, taken
 end
 
 -- one block: the list sorted, cut to its size, each row with its share of `total`
@@ -84,8 +112,7 @@ end
 -- taken: who, then with what
 local function takenBlocks(ctx, env)
 	local actor, isHeal = ctx.actor, (ctx.attr == MDM.attributes.heal)
-	local total = isHeal and (actor.healing_taken or 0) or (actor.damage_taken or 0)
-	local sources, spells = MDM.TakenFrom(ctx.combat, ctx.attr, actor.nome)
+	local sources, spells, total = MDM.TakenFrom(ctx.combat, ctx.attr, actor.nome)
 	for _, s in ipairs(spells) do
 		s.name = (s.nome or env.spellName(s.id)) .. " (" .. s.source .. (s.ff and ", ff" or "") .. ")"
 		s.icon = env.spellIcon(s.id)

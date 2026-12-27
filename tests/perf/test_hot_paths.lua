@@ -326,7 +326,6 @@ _G.mainForm.GetChildChecked = _G.mainForm.GetChildUnchecked
 require("tests.boot").load{skip = {["Scripts/LibDnD.lua"] = true, ["Scripts/Esc.lua"] = true}}
 
 local MDM = _G.MDM
-MDM.GetOrderNumber = function() return 0 end
 
 --------------------------------------------------------------------------------
 -- drive helpers: advance virtual time the way the client does
@@ -449,7 +448,8 @@ MDM.BossEntry = partOf("bossEntry", MDM.BossEntry)
 MDM.PackCombat = partOf("pack", MDM.PackCombat)
 -- ...and, of StopFight's own work, the sweep over every open buff stretch (one call per stretch);
 -- of a redraw, the entries (the sort and the strings) apart from the row fills
-MDM.Parser._accumBuff = partOf("accumBuff", MDM.Parser._accumBuff)
+local rawAccumBuff = MDM.Parser._accumBuff
+MDM.Parser._accumBuff = partOf("accumBuff", rawAccumBuff)
 MDM.BuildMeterEntries = partOf("entries", MDM.BuildMeterEntries)
 
 -- table.remove, counted: a ring trimmed from its front shifts every element behind it, which no
@@ -570,7 +570,8 @@ local function fireEvent(event, params)
 	end
 	ev.fired = ev.fired + 1
 	ev.delivered = ev.delivered + count
-	counted(instrEvent, deliverCombat, params, count)
+	if (count > 0) then counted(instrEvent, deliverCombat, params, count) end
+	return count
 end
 
 -- Every name here is a WString and the target name agrees with object.GetName ("unit<id>").
@@ -1514,7 +1515,7 @@ end
 --------------------------------------------------------------------------------
 print("== scenario 15: client 18.0 - the boss's hits come without a source, refinements follow (60 s) ==")
 -- The 18.0 header lets a main event go out with its source incomplete (sequenceId set); an *_UPDATE
--- may name the source within 5 s. Half of the hits are refined and one member takes a burst of
+-- may name the source within 5 s. 12 of 25 hits each second are refined and one member takes a burst of
 -- 60 unrefined hits. Count the Lua work and check that expiry clears the burst.
 do
 	freshSession()
@@ -1524,42 +1525,191 @@ do
 	seconds(2)
 	reset()
 	startFight()
-	local seq = 0
+	local seq, hits, updates = 0, 0, 0
 	instr.track = true
 	for s = 1, 60 do
 		for i = 1, 25 do
 			local id = 100 + i
 			seq = seq + 1
-			fireEvent("EVENT_UNIT_DAMAGE_RECEIVED", {targetId = id, amount = 200 + (s % 7), spellId = 4400,
+			hits = hits + fireEvent("EVENT_UNIT_DAMAGE_RECEIVED", {targetId = id, amount = 200 + (s % 7), spellId = 4400,
 				targetName = {ws = "Raider" .. i}, sequenceId = seq,
 					sysSubElement = "ENUM_SubElement_SHADOW", damageSource = DAMAGE_SOURCE_SPELL})
 			if (i % 2 == 0) then
-				fireEvent("EVENT_UNIT_DAMAGE_RECEIVED_UPDATE", {targetId = id, sequenceId = seq,
+				updates = updates + fireEvent("EVENT_UNIT_DAMAGE_RECEIVED_UPDATE", {targetId = id, sequenceId = seq,
 					sourceName = {ws = "Lurker"}, isFinalEvent = true})
 			end
 		end
 		if (s == 30) then
 			for _ = 1, 60 do
 				seq = seq + 1
-				fireEvent("EVENT_UNIT_DAMAGE_RECEIVED", {targetId = 101, amount = 5, spellId = 4401, sequenceId = seq,
+				hits = hits + fireEvent("EVENT_UNIT_DAMAGE_RECEIVED", {targetId = 101, amount = 5, spellId = 4401, sequenceId = seq,
 						targetName = {ws = "Raider1"}, sysSubElement = "ENUM_SubElement_SHADOW", damageSource = DAMAGE_SOURCE_DOT})
 			end
 		end
 		seconds(1)
 	end
 	instr.track = false
+	assert(hits == 1560 and updates == 720 and instrEvent.n == hits + updates,
+		"raid sourceless: expected 1560 hits and 720 refinements at registered handlers")
+	local combat = MDM.parser:GetCombat()
+	local perPlayer = 0
+	for s = 1, 60 do perPlayer = perPlayer + 200 + s % 7 end
+	assert(combat.totals[1] == 25 * perPlayer + 300)
+	for i = 1, 25 do
+		assert(combat:GetActor(1, 100 + i).damage_taken == perPlayer + (i == 1 and 300 or 0))
+	end
 	local waiting = 0
 	for _, byTarget in pairs(MDM.parser._srcPending) do
 		for _, bySequence in pairs(byTarget) do
 			for _ in pairs(bySequence) do waiting = waiting + 1 end
 		end
 	end
-	report("raid sourceless: 60 s, 1500 hits without a source, 750 refinements, a 60-tick burst")
+	report("raid sourceless: 60 s, 1500 hits without a source, 720 refinements, a 60-tick burst")
 	print(string.format("  · raid sourceless: an event costs %d VM instructions on average, %d at most; %d lines still waiting",
 		avgOf(instrEvent), instrEvent.max, waiting))
-	budget("raid sourceless: VM instructions per event, average", avgOf(instrEvent), 535)   -- includes matching updates and their expiry check
+	budget("raid sourceless: VM instructions per event, average", avgOf(instrEvent), 535)
+	-- An unmatched source settles on expiry, including the 60-event burst.
+	-- Keep this work visible even when the combat event itself gets cheaper.
+	budget("raid sourceless: peak timer including expiry", instrTick.max, 20000)
 	budget("raid sourceless: lines left waiting at the end", waiting, 65)                    -- 13 targets × at most five one-second rounds
 	closeFight()
+	local sourceTotal = 0
+	for _, a in ipairs(combat[1]._ActorTable) do sourceTotal = sourceTotal + a.total end
+	assert(sourceTotal == combat.totals[1], "unresolved hits were lost or counted twice")
+end
+
+-- Conclave-shaped workload, not a recording: two bosses, many incidental
+-- targets. Ordinary addon filters must discard hits with neither side in the raid.
+for _, split in ipairs({false, true}) do
+	freshSession()
+	raidMembers = {{}}
+	-- The instance mock reports 125 as the caster. Include that support in the raid.
+	for i = 1, 25 do raidMembers[1][i] = {id = 100 + i, name = {ws = "Raider" .. i}} end
+	FIRE("EVENT_RAID_CHANGED", {})
+	seconds(2)
+	secondAccum = 0
+	MDM._opt.valorSplit = split
+	MDM.Settings.applyOptions()
+	-- Give each run its own cold resource. Resolve it here before measuring
+	-- the warm run, regardless of earlier Valor scenarios.
+	local resource = split and 9778 or 9777
+	reset()
+	FIRE("EVENT_OBJECT_BUFF_ADDED", {objectId = 101, buffId = 959999, resourceId = resource,
+		casterId = 125, buffName = {ws = L.BUFF_VALOR}, isNeedVisualize = true})
+	FIRE("EVENT_OBJECT_BUFF_REMOVED", {objectId = 101, buffId = 959999, resourceId = resource})
+	assert(get("object.GetBuffInfo") == 1, "Conclave cold resource was not resolved exactly once")
+	reset()
+	startFight()
+	for s = 1, 20 do
+		local boss = 5000 + s % 2
+		local key = 950000 + s
+		-- Half the applications provide the caster in the event itself.
+		FIRE("EVENT_OBJECT_BUFF_ADDED", {objectId = 101, buffId = key, resourceId = resource,
+			casterId = s % 2 == 0 and 125 or nil, buffName = {ws = L.BUFF_VALOR}, isNeedVisualize = true})
+		instr.track = true
+		for i = 1, 24 do
+			damage(100 + i, boss, 900, 301, "Raider" .. i)
+			damageIdless(boss, 100 + i, 300, "Area", "Boss")
+			damage(101, 6000 + i, 100, 302, "Raider1")
+		end
+		-- Exclude non-deliveries from the VM instruction average.
+		instr.track = false
+		local before = ev.delivered
+		for i = 1, 100 do damageIdless(boss, 6000 + i, 300, "Area", "Boss") end
+		assert(ev.delivered == before, "unrelated area damage reached the parser")
+		FIRE("EVENT_OBJECT_BUFF_REMOVED", {objectId = 101, buffId = key, resourceId = resource})
+		instr.track = true
+		seconds(1)
+		instr.track = false
+	end
+	local label = "Conclave split=" .. tostring(split)
+	local combat = MDM.parser:GetCombat()
+	local author, member = combat:GetActor(1, 125), combat:GetActor(1, 101)
+	local credit = author and author.valor_given or 0
+	report(label)
+	print(string.format("  VM instructions/event avg=%d max=%d, credit=%d", avgOf(instrEvent), instrEvent.max, credit))
+	assert(instrEvent.n == 1440 and instrEvent.sum > 0)
+	assert(member.total == 66000 and credit == (split and 13200 or 0))
+	budget(label .. " buff reads", get("object.GetBuffInfo"), split and 10 or 0)
+	budget(label .. " producer reads", get("object.GetBuffProducer"), 0)
+	budget(label .. " redraws", draws, 65)
+	-- 24 attackers, 2 bosses, 24 directly hit targets and optionally their support.
+	budget(label .. " damage actors", #combat[1]._ActorTable, split and 51 or 50)
+	budget(label .. " engine probes", engineCalls(), 2400)
+	budget(label .. " VM instructions per event", avgOf(instrEvent), 640)
+	closeFight()
+end
+
+-- No watched effects: measure a full apply/remove pair, separately from
+-- combat events. Warm the name cache and use already resolved icon data.
+do
+	local roster, events, resources = {}, {}, {}
+	for i = 1, 30 do resources[i] = newproxy(true) end
+	for unitId = 1, 24 do
+		roster[unitId] = "Hero" .. unitId
+		for i = 1, 30 do
+			events[#events + 1] = {objectId = unitId, buffId = unitId * 100 + i,
+				resourceId = resources[i], buffName = "Effect" .. i}
+		end
+	end
+	for _, combat in ipairs({false, true}) do
+		local p = MDM.Parser.New({avatarId = 1, buffIconResolver = function() return "icon", "desc" end})
+		p._accumBuff = rawAccumBuff   -- exclude the close profiler's wrapper on each removal
+		p:SetRoster(roster)
+		local function add() for i = 1, #events do p:OnBuffAdded(events[i]) end end
+		local function remove() for i = 1, #events do p:OnBuffRemoved(events[i]) end end
+		add()
+		remove()
+		if (combat) then p:StartFight() end
+		local stat = {n = 0, sum = 0, max = 0}
+		counted(stat, add)
+		assert(not p._activeEffects)
+		clockMs = clockMs + 500
+		counted(stat, remove)
+		if (combat) then assert(p:GetCombat().buff_uptime.Hero1[resources[1]].ms == 500) end
+		budget("untracked: VM instructions/apply + remove, combat=" .. tostring(combat),
+			math.floor(stat.sum / #events), combat and 250 or 140)
+	end
+end
+
+-- Five watched resources, two present. Growing the unrelated set must not
+-- add a scan to damage or healing. Populate it before enabling coverage.
+do
+	local small
+	for _, size in ipairs({2, 30}) do
+		freshSession()
+		startFight()
+		for i = 1, size do
+			FIRE("EVENT_OBJECT_BUFF_ADDED", {objectId = AVATAR, buffId = 970000 + i,
+				resourceId = 8800 + i, buffName = {ws = "Effect" .. i}})
+		end
+		local watched = {}
+		for i = 1, 5 do watched[8797 + i] = "Effect" .. (i - 3) end
+		assert(not MDM.parser._activeEffects)
+		MDM.parser:SetTrackedEffects(watched)
+		reset()
+		instr.track = true
+		for _ = 1, 100 do
+			damage(AVATAR, 5050, 100, 301, "Hero")
+			heal(AVATAR, AVATAR, 50, 401)
+		end
+		instr.track = false
+		local stats = MDM.parser:GetCombat().detail.players[MDM.parser.roster[AVATAR]].coverage
+		for attr = 1, 2 do
+			for key in pairs(watched) do
+				local count = stats[attr][key]
+				assert(count.total == 100 and count.hits == (key >= 8801 and 100 or 0))
+			end
+		end
+		local avg = avgOf(instrEvent)
+		small = small or avg
+		budget("coverage: VM instructions/event with " .. size .. " buffs", avg, small + 5)
+		budget("coverage: no buff reads on hit", get("object.GetBuffInfo") + get("object.GetBuffs"), 0)
+		MDM.parser:SetTrackedEffects(nil)
+		assert(not MDM.parser._activeEffects)
+		for i = 1, size do FIRE("EVENT_OBJECT_BUFF_REMOVED", {objectId = AVATAR, buffId = 970000 + i}) end
+		closeFight()
+	end
 end
 
 print("== the whole run ==")

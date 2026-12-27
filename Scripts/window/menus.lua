@@ -15,31 +15,46 @@ local MDM = _G.MDM
 
 local function line(label) return {label = label, text = true} end
 
+-- Combat totals include incoming hits. A newer timeline records only the group's
+-- contribution, even when the roster changes. Older timelines include both sides.
+local function groupTotal(combat, attr)
+	local series = combat.timelineGroupOnly and combat.timeline and combat.timeline[attr]
+	local total = 0
+	if (series) then
+		for _, amount in pairs(series) do total = total + amount end
+	else
+		local container = combat[attr]
+		for _, actor in ipairs(container and container._ActorTable or {}) do
+			if (actor.grupo) then total = total + (actor.total or 0) end
+		end
+	end
+	return total
+end
+
 -- A few lines about a fight, shown beside its row in the segment menu: whom it was against, how
 -- long, what the group did in it, and when it ended (the wall clock is stamped at the fight's end;
 -- a fight saved before that was kept has none).
 function MDM.FightPreview(combat)
 	if (not combat) then return {} end
 	local t = (combat.GetCombatTime and combat:GetCombatTime()) or 0
-	local totals = combat.totals or {}
+	local damage = groupTotal(combat, 1)
 	local out = {}
 	if (combat.contra) then out[#out + 1] = line(string.format(L.PREV_ENEMY, combat.contra)) end
 	out[#out + 1] = line(string.format(L.PREV_TIME, MDM.FormatMMSS(t)))
-	out[#out + 1] = line(string.format(L.PREV_DAMAGE, MDM.FormatNumber(totals[1] or 0)))
-	if (t > 0) then out[#out + 1] = line(string.format(L.PREV_RAID_DPS, MDM.FormatNumber((totals[1] or 0) / t))) end
-	out[#out + 1] = line(string.format(L.PREV_HEALING, MDM.FormatNumber(totals[2] or 0)))
+	out[#out + 1] = line(string.format(L.PREV_DAMAGE, MDM.FormatNumber(damage)))
+	if (t > 0) then out[#out + 1] = line(string.format(L.PREV_RAID_DPS, MDM.FormatNumber(damage / t))) end
+	out[#out + 1] = line(string.format(L.PREV_HEALING, MDM.FormatNumber(groupTotal(combat, 2))))
 	if (combat.wallEnd) then out[#out + 1] = line(string.format(L.PREV_END, combat.wallEnd)) end
 	return out
 end
 -- ...and about the overall: how many fights are in it, their summed length, the last few of them
 function MDM.OverallPreview(overall)
 	if (not overall) then return {} end
-	local totals = overall.totals or {}
 	local out = {}
 	if (overall.mergedN) then out[#out + 1] = line(string.format(L.PREV_MERGED_N, overall.mergedN)) end
 	out[#out + 1] = line(string.format(L.PREV_TIME, MDM.FormatMMSS((overall.GetCombatTime and overall:GetCombatTime()) or 0)))
-	out[#out + 1] = line(string.format(L.PREV_DAMAGE, MDM.FormatNumber(totals[1] or 0)))
-	out[#out + 1] = line(string.format(L.PREV_HEALING, MDM.FormatNumber(totals[2] or 0)))
+	out[#out + 1] = line(string.format(L.PREV_DAMAGE, MDM.FormatNumber(groupTotal(overall, 1))))
+	out[#out + 1] = line(string.format(L.PREV_HEALING, MDM.FormatNumber(groupTotal(overall, 2))))
 	local names = overall.mergedNames
 	if (type(names) == "table" and #names > 0) then
 		out[#out + 1] = line(L.PREV_LAST_FIGHTS)

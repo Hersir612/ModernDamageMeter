@@ -30,8 +30,6 @@ dofile("Scripts/window/breakdown.lua")
 local Engine = dofile("tests/mock/engine_mock.lua")
 
 local MDM = _G.MDM
--- the REAL tie-break seed stays on: it is part of what has to survive (an actor's totals carry a
--- fraction far below 0.001 that keeps equal totals in a fixed order)
 local Parser = MDM.Parser
 
 -- (MDM.SpellStatRows and MDM.DeathRecapRows are there from breakdown.lua's load)
@@ -224,7 +222,7 @@ do
 	sameLines("every mode, ability, target, recap line, buff and the graph", everything(restored, nameOf), everything(live, nameOf))
 	ok("the saved form is the current one", packed.v == MDM.PACK_VERSION)
 	-- the form before the rows went through the client's six significant digits for any number
-	-- with a fraction — and an actor's total has one (the seed): 6 000 000 820 came back 6e+09
+	-- with a fraction, including the former ordering seed: 6 000 000 820 came back 6e+09
 	local mageLive, mageBack = live:DamageContainer():GetActor(3).total, restored:DamageContainer():GetActor("Маг").total
 	ok("a total past 2^31 is exact", mageLive > 2 ^ 32 and math.abs(mageBack - mageLive) < 0.001,
 		string.format("%.0f", mageBack))

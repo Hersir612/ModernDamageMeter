@@ -25,7 +25,6 @@ dofile("Scripts/window/breakdown.lua")
 
 local MDM = _G.MDM
 
-MDM.GetOrderNumber = function() return 0 end
 
 local fails, checks = 0, 0
 local function eq(label, got, want)
@@ -182,6 +181,56 @@ eq("exclusions list is accessible", ui.name(personal, 1), "Haste")
 personal:OnRowClick(personal._shownEntries[1])
 eq("effect restored", filters.hidden.Haste, nil)
 
+print("== same label, distinct resources ==")
+do
+	local old = combat.buff_uptime.Hero
+	combat.buff_uptime.Hero = {
+		[701] = {name = "Haste", ms = 8000, count = 1},
+		[702] = {name = "Haste", ms = 2000, count = 1},
+	}
+	player.coverage = {{[701] = {hits = 1, total = 4}, [702] = {hits = 3, total = 4}}}
+	player.effects = {[701] = {0, 3}, [702] = {0, 1}}
+	local selected = {hidden = {}, tracked = {}}
+	local window = newBreakdown({name = "Distinct", rows = 10, width = 340, effects = selected,
+		toggleEffect = function(kind, key, label)
+			if (selected[kind][key]) then selected[kind][key] = nil else selected[kind][key] = label end
+		end})
+	window:SetActor(hero)
+	window:SetCombat(combat)
+	ui.press(window._tabs.buffs)
+	eq("identical names show first ID", ui.name(window, 1), "Haste [701]")
+	eq("identical names show second ID", ui.name(window, 2), "Haste [702]")
+	eq("separate coverage", ui.value(window, 2), "20.0% (1)  75.0% of hits")
+	player.coverage = {{Haste = {hits = 2, total = 2}, [701] = {hits = 1, total = 2}}}
+	window:Refresh()
+	eq("use the resource share", ui.value(window, 1), "80.0% (1)  50.0% of hits")
+	eq("no group percentage on the other ID", ui.value(window, 2), "20.0% (1)")
+	window:OnRowClick(window._shownEntries[1])
+	window:OnRowClick(window._shownEntries[3])
+	eq("tracking has raw key and plain display name", selected.tracked[701], "Haste")
+	eq("the other buff remains untracked", selected.tracked[702], nil)
+	window:OnRowClick(window._shownEntries[1])
+	window:OnRowClick(window._shownEntries[2])
+	eq("hidden by resource", selected.hidden[701], "Haste")
+	eq("other resource still visible", window._shownEntries[1]._effect, 702)
+	ui.press(window._tabs.graph)
+	ui.press(window._graphHits[1])
+	eq("graph respects resource filter", window._shownEntries[3]._effect, 702)
+	eq("hidden namesake still disambiguates the graph", window._shownEntries[3].name, "Haste [702]")
+	ui.press(window._tabs.buffs)
+	ui.press(window._context)
+	eq("exclusions show the label", ui.name(window, 1), "Haste")
+	window:OnRowClick(window._shownEntries[1])
+	eq("restored by resource", selected.hidden[701], nil)
+	player.effects = {[701] = {0, 1}, [702] = {2, 3}}
+	ui.press(window._tabs.graph)
+	ui.press(window._graphHits[1])
+	eq("first interval keeps its ID", window._shownEntries[3].name, "Haste [701]")
+	ui.press(window._graphHits[2])
+	eq("second interval keeps its ID", window._shownEntries[3].name, "Haste [702]")
+	combat.buff_uptime.Hero = old
+end
+
 print("== peak respects different column durations ==")
 combat.detail = MDM.FightDetail.new()
 MDM.FightDetail.record(combat.detail, "Hero", 1, 0, "Strike", 100)
@@ -215,6 +264,35 @@ do
 	eq("player average includes the incoming-only tail", graph._headerText:find("avg 1/s", 1, true) ~= nil, true)
 	ui.press(graph._context)
 	eq("group average uses the same 100 seconds", graph._headerText:find("avg 1/s", 1, true) ~= nil, true)
+end
+
+print("== a legacy selection discovers a resource after the last damage hit ==")
+do
+	dofile(C .. "merge.lua")
+	dofile("Scripts/core/segments.lua")
+	dofile("Scripts/core/persist.lua")
+	dofile("Scripts/core/pack.lua")
+	dofile("Scripts/core/parser.lua")
+	local p = MDM.Parser.New({avatarId = 1, trackedEffects = {Haste = true}})
+	p:SetRoster({"Hero"})
+	p:SetClock(0)
+	p:StartFight()
+	p:OnDamage({sourceId = 1, targetId = 3, amount = 100})
+	p:OnBuffAdded({objectId = 1, buffId = 9, buffName = "Haste", resourceId = 701})
+	p:SetClock(500)
+	p:OnHeal({sourceId = 1, targetId = 1, heal = 50})
+	p:StopFight()
+	local function checkZero(c, id)
+		local count = c.detail.players.Hero.coverage[1][701]
+		eq("the late resource missed one hit", count and count.total, 1)
+		local window = newBreakdown({name = "Late" .. id, rows = 10, width = 340})
+		window:SetActor(c:GetActor(1, id))
+		window:SetCombat(c)
+		ui.press(window._tabs.buffs)
+		eq("show the measured zero in the buff row", window._shownEntries[1].right, "100.0% (1)  0.0% of hits")
+	end
+	checkZero(p:GetCombat(), 1)
+	checkZero(MDM.RestoreCombat(MDM.PackValue(MDM.PackCombat(p:GetCombat()))), "Hero")
 end
 
 boot.done(checks, fails)

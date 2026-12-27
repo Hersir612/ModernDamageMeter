@@ -35,6 +35,8 @@ MDM.OPTIONS = OPTIONS
 MDM._opt = {}
 for _, o in ipairs(OPTIONS) do MDM._opt[o.key] = o.default end
 
+-- [BuffId] = display name for new selections. Old strings remain name-wide
+-- selections until the player removes them, even if several resources match.
 local effects = {hidden = {}, tracked = {}}
 local EFFECT_KEYS = {hidden = "hiddenEffects", tracked = "trackedEffects"}
 
@@ -55,20 +57,47 @@ local function loadOptions()
 		local names = effects[kind]
 		for name in pairs(names) do names[name] = nil end
 		local saved = cfg[key]
-		for _, name in ipairs(type(saved) == "table" and saved or {}) do
-			if (type(name) == "string" and name ~= "") then names[name] = true end
+		for _, entry in ipairs(type(saved) == "table" and saved or {}) do
+			if (type(entry) == "string" and entry ~= "") then
+				names[entry] = true
+			elseif (type(entry) == "table" and type(entry.name) == "string" and entry.name ~= "") then
+				local resource = MDM.FightDetail.effectResource(entry.id)
+				if (resource) then names[resource] = entry.name end
+			end
 		end
 	end
+	if (MDM.FightDetail) then MDM.FightDetail.watchEffectIds(effects) end
+	if (MDM.parser) then MDM.parser:SetTrackedEffects(effects.tracked) end
 end
 
-local function toggleEffect(kind, name)
+local function toggleEffect(kind, key, name)
 	local names = effects[kind]
-	if (names[name]) then names[name] = nil else names[name] = true end
-	local saved = {}
-	for item in pairs(names) do saved[#saved + 1] = item end
-	table.sort(saved)
+	-- A history-only row without a persistent resource can only select by name.
+	if (type(key) == "table" and key.savedName) then key = key.savedName end
+	local detail = MDM.FightDetail
+	if (type(key) == "number") then key = detail.effectResource(key) or key end
+	if (detail.pendingEffectIds) then
+		if (MDM.parser) then MDM.parser:BindEffect(key) else detail.bindEffect(key) end
+	end
+	if (names[key]) then names[key] = nil else names[key] = name or true end
+	if (type(key) == "number") then detail.watchEffectIds(effects) end
+	local saved, seen = {}, {}
+	for item, label in pairs(names) do
+		local id = detail.effectNumber(item)
+		local text = type(label) == "string" and label or item
+		if (id and id > 0) then
+			if (not seen[id]) then saved[#saved + 1] = {id = id, name = text}; seen[id] = true end
+		else
+			saved[#saved + 1] = text
+		end
+	end
+	table.sort(saved, function(a, b)
+		if (type(a) ~= type(b)) then return type(a) == "string" end
+		if (type(a) == "string") then return a < b end
+		return a.id < b.id
+	end)
 	MDM._cfgMain[EFFECT_KEYS[kind]] = saved
-	if (kind == "tracked" and MDM.parser) then MDM.parser.trackedEffects = #saved > 0 and names or nil end
+	if (kind == "tracked" and MDM.parser) then MDM.parser:SetTrackedEffects(names) end
 	markDirty("main")
 end
 local function saveOptions()
@@ -103,7 +132,7 @@ local function applyOptions()
 	if (MDM.parser) then
 		MDM.parser:GetSegments().maxSegments = MDM._opt.histMax
 		MDM.parser.recapWindowMs = (MDM._opt.recapSec or 8) * 1000
-		MDM.parser.valorSplit = MDM.valorSplit
+		MDM.parser:SetValorSplit(MDM.valorSplit)
 	end
 end
 

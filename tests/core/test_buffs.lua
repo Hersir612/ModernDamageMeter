@@ -24,7 +24,6 @@ dofile("Scripts/core/parser.lua")
 local Engine = dofile("tests/mock/engine_mock.lua")
 
 local MDM = _G.MDM
-MDM.GetOrderNumber = function() return 0 end
 local Parser = MDM.Parser
 
 local fails, checks = 0, 0
@@ -210,6 +209,26 @@ do
 	local effects = combat.detail.players.Hero.effects
 	eq("second ending at the fight boundary is included", MDM.FightDetail.effectsAt(effects, 4, 4).Haste, true)
 	eq("following second is excluded", MDM.FightDetail.effectsAt(effects, 5, 5).Haste, nil)
+end
+
+print("== reconciliation reads one list and passes open instances to the scanner ==")
+do
+	local lists, scans = 0, 0
+	local p = Parser.New({avatarId = 1, buffIdsScanner = function()
+		lists = lists + 1
+		return {42, 43}
+	end, buffScanner = function(_, ids, open)
+		scans = scans + 1
+		if (not ids) then return {{key = 42, name = "Haste"}} end
+		assert(open[42] and not open[43] and ids[2] == 43)
+		return {{key = 43, name = "Shield"}}
+	end})
+	p:SetRoster({"Hero"})
+	p:_syncBuffs(1)
+	p:_syncBuffs(1)
+	eq("one list per check", lists, 2)
+	eq("one scan for the initial set and one for the delta", scans, 2)
+	eq("new buff retained", p._buffOpen[1][43].name, "Shield")
 end
 
 print(string.format("%d checks, %d failures", checks, fails))

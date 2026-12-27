@@ -22,7 +22,6 @@ dofile("Scripts/core/fightdetail.lua")
 dofile("Scripts/core/pack.lua")
 
 local MDM = _G.MDM
-MDM.GetOrderNumber = function() return 0 end
 
 local fails, checks = 0, 0
 local function eq(label, got, want)

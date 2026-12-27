@@ -25,7 +25,7 @@ local perf, perfClocks, perfOut = Perf.stats, Perf.clocks, Perf.out
 -- what is saved, and when (core/savequeue.lua)
 local SaveQueue = MDM.SaveQueue
 local quietTick, expireOverall = SaveQueue.quietTick, SaveQueue.expireOverall
-local onFightStop, closeStep = SaveQueue.onFightStop, SaveQueue.closeStep
+local onFightStop = SaveQueue.onFightStop
 local loadSaved = SaveQueue.loadSaved
 
 -- which fight the meter shows, and the view as saved (core/selection.lua)
@@ -109,7 +109,7 @@ local function openBreakdownFor(actor, combat, deathIndex)
 	elseif (attr == MDM.attributes.damage and sub == 4) then
 		MDM.breakdown:SetFFView(actor)
 	else
-		MDM.breakdown:SetActor(actor)
+		MDM.breakdown:SetActorView(actor)
 	end
 	MDM.breakdown:Refresh()   -- keeps the current tab (Spells / Targets / Death)
 	MDM.breakdown.panel:Show()
@@ -130,10 +130,11 @@ local function setupData(avatarId, restored)
 		buffIconResolver = buffInfoOf,   -- resolve buff icon+desc at BUFF_ADDED (instance alive)
 		buffScanner = standingBuffsOf,   -- buffs a unit already carries when it joins the roster
 		buffIdsScanner = buffIdsOf,      -- ...and what it carries now, for the sweep over stretches that never closed
-		buffCasterResolver = buffCasterOf,   -- the Valor split: who cast it (BUFF_ADDED of Valor only)
+		buffCasterResolver = buffCasterOf,   -- the Valor split: who cast this live instance
 		trackedEffects = next(MDM.Settings.effects.tracked) and MDM.Settings.effects.tracked or nil,
 		tagResolver = Resolve.combatTagOf,
 		rageResolver = unit.GetRage and Resolve.rageOf,
+		valorSplit = MDM._opt.valorSplit,
 		valorName = L.BUFF_VALOR,        -- ...and the buff's name as this client sends it
 		combatResolver = inCombatOf,   -- object.IsInCombat — UM ShouldCollectData drives the decay (parser)
 		-- UniverseMeter MaxOffBattleTime: the fight stops 3s after nobody is in combat (re-polled each
@@ -145,6 +146,7 @@ local function setupData(avatarId, restored)
 		onDeathEdge = onDeathEdge,       -- the death watch
 		qualityResolver = qualityOf,     -- the boss verdict: what rank the group was hitting
 		onFightStop = onFightStop,       -- the boss journal, then persistence
+		onFightUpdate = SaveQueue.onFightUpdate,
 		onOverallRecapUpdate = SaveQueue.markOverallDirty,
 		-- a fight opened: an overall left over from another evening goes, and the sub-second
 		-- display chain starts
@@ -170,8 +172,7 @@ local function setupMeter(DF, avatarId, cfg)
 		if (attr == MDM.attributes.heal and sub == 5) then attr = MDM.attributes.damage end
 		MDM.window:SetMode(attr, sub)
 	end
-	-- the saved segment is a position; the history is already restored, so it becomes a fight here
-	if (cfg.segMode == "overall") then MDM.SelectSegment("overall") else MDM.SelectSegmentIndex(cfg.segIndex or 0) end
+	Selection.restoreSegment(cfg)
 	MDM._lastSub[1], MDM._lastSub[2], MDM._lastSub[4] = cfg.lastSub1, cfg.lastSub2, cfg.lastSub4
 	MDM.window.panel:SetPoint("topleft", 40, -220)
 	DF.Backend:Open(MDM.window.panel)
@@ -388,8 +389,7 @@ local function setupBreakdownButtons()
 		local function pick(combat)
 			local was = MDM._breakdownActor
 			if (not (combat and was)) then return end
-			local actor = (was.serial ~= nil) and combat:GetActor(attr, was.serial) or nil
-			if (not actor and was.nome) then actor = combat:GetActor(attr, was.nome) end
+			local actor = MDM.FindMeterActor(combat, attr, was)
 			if (not actor) then chatSay(string.format(L.BD_NO_DATA, was.nome or "?")) return end
 			openBreakdownFor(actor, combat)
 		end
@@ -534,7 +534,8 @@ end
 -- once after the event burst, even if the first rebuild ran immediately.
 local function onMemberRemoved(params)
 	requestRosterRebuild()
-	if (params and params.id and MDM.parser and MDM.parser.roster[params.id]) then
+	-- Both group and raid notifications can omit the departing member's object id.
+	if (MDM.parser and (not params or not params.id or MDM.parser.roster[params.id])) then
 		MDM._rosterDirty = true
 	end
 end
@@ -641,8 +642,7 @@ end
 -- One second of the addon (EVENT_SECOND_TIMER): the roster rebuild that was deferred, the parser's
 -- tick (the off-battle timeout and the reported deaths — it may close the fight, which merges it
 -- into the overall), the alerts, the pinned row, the redraw the model asks for — then ONE section
--- write at most: a fight closed last tick into its slot (closeStep), else whatever waits for a
--- quiet moment (quietTick). With `timed` (/mdm perf) the clocks are read around the steps: a line
+-- write at most on a quiet tick. With `timed` (/mdm perf) the clocks are read around the steps: a line
 -- for the tick that closed a fight, and a line for every write — each is a hitch of its own.
 local function secondTick(timed)
 	-- the coalesced roster rebuild (see requestRosterRebuild) — before the tick, so the parser
@@ -651,6 +651,11 @@ local function secondTick(timed)
 	if (MDM._rosterDirty) then rebuildRosterNow() else MDM._rosterRebuiltThisSecond = false end
 	local p = MDM.parser
 	local wasCollecting = p and p:IsCollecting()
+	local traffic = timed and p and p.traffic
+	if (traffic) then
+		traffic.peak = math.max(traffic.peak, traffic.hits)
+		traffic.hits = 0
+	end
 	local w0, a0, w1
 	if (timed) then w0, a0 = perfClocks() end
 	if (p) then p:Tick(1000) end   -- off-battle timeout + the reported deaths (1 Hz granularity)
@@ -668,15 +673,16 @@ local function secondTick(timed)
 	if (wantSecondDraw(p)) then refreshWindow() else refreshSecondary() end
 	if (timed and wasCollecting and p and not p:IsCollecting()) then
 		local w2, a2 = perfClocks()
-		perfOut(string.format("fight end: %d ms (abs clock %d) = close %d + redraw %d, %d rows, slot write queued",
-			w2 - w0, a2 - a0, w1 - w0, w2 - w1, (MDM.window and MDM.window.shownCount) or 0))
+		local load = traffic and string.format("; damage peak/tick %d, actors %d, valor shares %d",
+			traffic.peak, #p:GetCombat():DamageContainer()._ActorTable, traffic.shares) or ""
+		perfOut(string.format("fight end: %d ms (abs clock %d) = close %d + redraw %d, %d rows, slot write queued%s",
+			w2 - w0, a2 - a0, w1 - w0, w2 - w1, (MDM.window and MDM.window.shownCount) or 0, load))
 	end
 	if (timed) then
 		perf.readMs, perf.saveMs, perf.writeMs, perf.writes, perf.nodes, perf.bytes = 0, 0, 0, 0, 0, 0
 		MDM.ClearPackCombatStats()
 	end
-	local written, saved = closeStep()
-	if (not written) then written, saved = quietTick() end
+	local written, saved = quietTick()
 	if (timed and written) then
 		-- the overall's pack reuses the strings of the actors the last fight did not touch: how
 		-- many it packed again and how many it reused says whether that is working on this client.

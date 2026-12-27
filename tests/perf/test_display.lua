@@ -43,7 +43,6 @@ dofile("Scripts/window/tipdata.lua")
 local DF = _G.DetailsFramework
 local MDM = _G.MDM
 local backend = DF.Backend
-MDM.GetOrderNumber = function() return 0 end
 MDM.ClassIcon = function(classe) return "icon:" .. classe end   -- the meter rows carry a class icon
 
 backend:SetHost(mock.newHost())

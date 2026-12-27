@@ -27,6 +27,7 @@
 
 local MDM = _G.MDM
 local packValue = MDM.PackValue
+local Detail = MDM.FightDetail
 
 -- the form PackCombat writes; a section carrying another one is rewritten when its turn comes
 -- (1 was every record as a table of named fields, a line of the file per field)
@@ -100,8 +101,7 @@ MDM.PACK_KNOWN = {actor = ACTOR_KNOWN, damageSpell = DMG_SPELL_KNOWN, healSpell 
 -- text
 --------------------------------------------------------------------------------
 -- A number as text. Whole numbers in full (`%.0f`, not `%d`: on the client's Lua that is a 32-bit
--- long, and an evening's total passes it); the tie-break seed an actor's totals carry (a fraction
--- far below 0.001, see class_damage) is dropped here and comes back from the constructor on restore.
+-- long, and an evening's total passes it). Fractions use up to three decimals.
 -- (A fight's end packs thousands of them, most of them small: those are looked up, not formatted.)
 local SMALL = {}
 for i = 0, 999 do SMALL[i] = tostring(i) end
@@ -167,8 +167,7 @@ local function rowText(obj, fields)
 	end
 	return table.concat(parts, " ", 1, last)
 end
--- ...and back. Each number is ADDED to what the field holds: a record fresh from its constructor
--- holds zeros and, on an actor's totals, the tie-break seed — which so survives the round trip.
+-- ...and back. Read into a fresh record whose numeric counters start at zero.
 local function readRow(text, fields, obj)
 	local values = {}
 	for i = 1, math.min(numbers(text, values), #fields) do
@@ -245,7 +244,7 @@ local function unchunk(value, sep, out)
 	return n
 end
 
-local function newDict() return {names = {}, at = {}} end
+local function newDict() return {names = {}, at = {}, effects = {}, resources = {}} end
 -- the place of a name in the fight's list (it is added on first sight); 0 = no name
 local function place(dict, name)
 	if (type(name) ~= "string" or name == "") then return 0 end
@@ -256,6 +255,38 @@ local function place(dict, name)
 	end
 	return at
 end
+-- Give each buff resource its own dictionary slot even when two labels match.
+-- br is an optional list of (slot, persistent ID) pairs. The old rows and
+-- dictionaries still work with just a label, including pre-ID settings.
+local function effectPlace(dict, key, name)
+	local at = dict.effects[key]
+	if (at) then return at end
+	local id = Detail.effectNumber(key)
+	if (type(key) ~= "string") then
+		at = #dict.names + 1
+		dict.names[at] = name or tostring(id)
+		local ids = dict.resources
+		ids[#ids + 1], ids[#ids + 2] = at, id or 0
+	else
+		at = place(dict, name or key)
+	end
+	dict.effects[key] = at
+	return at
+end
+
+local function unpackEffects(packed, names)
+	local effects, values = {}, {}
+	for i = 1, numbers(glue(packed.br), values) - 1, 2 do
+		local at = values[i]
+		if (names[at]) then
+			-- Even the first anonymous slot needs a distinct key. A plain name
+			-- belongs to a legacy row and would lose its br slot on the next save.
+			effects[at] = Detail.effectResource(values[i + 1]) or {savedName = names[at]}
+		end
+	end
+	return effects
+end
+
 local function packDict(packed, dict)
 	local n = #dict.names
 	if (n == 0) then return end
@@ -265,16 +296,23 @@ local function packDict(packed, dict)
 		if (safeName(name)) then joined[i] = name else
 			joined[i] = ""   -- its place is kept; the name itself goes under NX
 			odd = odd or {}
-			odd[name] = i
+			local prev = odd[name]
+			if (not prev) then odd[name] = i
+			elseif (type(prev) == "number") then odd[name] = {prev, i}
+			else prev[#prev + 1] = i end
 		end
 	end
 	packed.N, packed.NX = chunked(joined, n, NAME_SEP), odd
+	if (#dict.resources > 0) then packed.br = cut(table.concat(dict.resources, " ")) end
 end
 local function unpackDict(packed)
 	local names = {}
 	unchunk(packed.N, NAME_SEP, names)
 	for name, at in pairs(packed.NX or {}) do
-		if (type(at) == "number") then names[at] = name end
+		if (type(at) == "number") then names[at] = name
+		elseif (type(at) == "table") then
+			for _, index in ipairs(at) do if (type(index) == "number") then names[index] = name end end
+		end
 	end
 	return names
 end
@@ -606,9 +644,7 @@ local function unpackActor(container, entry, attr, names)
 		actor.deathLog = {}
 		for i, value in ipairs(pa.dl) do actor.deathLog[i] = unpackDeath(value, names) end
 	end
-	local idx = #container._ActorTable + 1
-	container._ActorTable[idx] = actor
-	container._NameIndexTable[name] = idx
+	container:AppendActor(actor)
 end
 
 --------------------------------------------------------------------------------
@@ -643,8 +679,8 @@ local function packBuffUptime(byUnit, dict, icons)
 	local out = {}
 	for unitName, byBuff in pairs(byUnit) do
 		local parts = {}
-		for buffName, b in pairs(byBuff) do
-			local at = place(dict, buffName)
+		for key, b in pairs(byBuff) do
+			local at = effectPlace(dict, key, b.name)
 			if (at > 0) then
 				parts[#parts + 1] = at .. " " .. numText(b.ms) .. " " .. numText(b.count)
 				if (icons[at] == nil) then icons[at] = packValue(b.icon) end
@@ -656,8 +692,8 @@ local function packBuffUptime(byUnit, dict, icons)
 	if (#out == 0) then return nil end
 	return out
 end
-local function unpackBuffUptime(list, names, icons)
-	local byUnit = {}
+local function unpackBuffUptime(list, names, icons, effects)
+	local byUnit, savedKeys = {}, nil
 	for _, value in ipairs(list) do
 		local sections, values = {}, {}
 		local n = split(glue(value), ";", sections)
@@ -668,15 +704,26 @@ local function unpackBuffUptime(list, names, icons)
 			for i = 1, numbers((n >= 2) and sections[2] or "", values) - 2, 3 do
 				local buff = names[values[i]]
 				if (buff ~= nil) then
-					byBuff[buff] = {ms = values[i + 1], count = values[i + 2], icon = icons and icons[values[i]] or nil}
+					local key = effects[values[i]] or buff
+					byBuff[key] = {name = buff, ms = values[i + 1], count = values[i + 2],
+						icon = icons and icons[values[i]] or nil}
+					-- An overall may see a live BuffId for this slot after login.
+					-- Match a missing resource by number, an anonymous one by
+					-- name only if the name identifies a single archived slot.
+					local lookup = type(key) == "number" and key or (type(key) == "table" and key.savedName)
+					if (lookup) then
+						savedKeys = savedKeys or {}
+						local slots = savedKeys[unit] or {}
+						savedKeys[unit] = slots
+						slots[lookup] = slots[lookup] == nil and key or false
+					end
 				end
 			end
 		end
 	end
-	return byUnit
+	return byUnit, savedKeys
 end
 
-local Detail = MDM.FightDetail
 local DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-"
 local ENCODE, DECODE = {}, {}
 for i = 0, 63 do
@@ -711,7 +758,7 @@ local function readVar(text, index)
 end
 
 -- Each spell has one row. Equal consecutive amounts share one run.
-local function packPlayerSeries(series, factor, last, spells, nameOf, dict)
+local function packPlayerSeries(series, factor, last, spells, nameOf, dict, job)
 	if (not series) then return nil end
 	local rows, encoded = {}, {}
 	for id, amounts in pairs(series) do
@@ -756,6 +803,7 @@ local function packPlayerSeries(series, factor, last, spells, nameOf, dict)
 		end
 		rows[#rows + 1] = table.concat(row)
 	end
+	if (job) then job.left = job.left - #rows end
 	return table.concat(rows, "|")
 end
 
@@ -795,24 +843,22 @@ end
 local function packCoverage(coverage, dict)
 	if (not coverage) then return nil end
 	local row = {}
-	for name, b in pairs(coverage) do
-		row[#row + 1] = place(dict, name) .. " " .. b.hits .. " " .. b.total
+	for key, b in pairs(coverage) do
+		row[#row + 1] = effectPlace(dict, key, b.name) .. " " .. b.hits .. " " .. b.total
 	end
 	return table.concat(row, " ")
 end
 
-local function unpackCoverage(row, names)
+local function unpackCoverage(row, names, effects)
 	local out, values = {}, {}
 	for i = 1, numbers(row or "", values) - 2, 3 do
 		local name = names[values[i]]
-		if (name) then out[name] = {hits = values[i + 1], total = values[i + 2]} end
+		if (name) then out[effects[values[i]] or name] = {name = name, hits = values[i + 1], total = values[i + 2]} end
 	end
 	return out
 end
 
-local function packDetail(combat, dict, nameOf)
-	local detail = combat.detail
-	if (not detail or not next(detail.players)) then return nil end
+local function startDetail(combat, detail)
 	local factor = Detail.factor(detail.last, PACK_GRAPH_BUCKETS)
 	local out = {s = detail.step * factor, l = math.floor(detail.last / factor), p = {}}
 	-- Live containers index actors by unit id while the graph keeps rows by player name.
@@ -820,31 +866,47 @@ local function packDetail(combat, dict, nameOf)
 	for attr = 1, 2 do
 		for _, actor in ipairs(combat[attr]._ActorTable) do
 			local player = detail.players[actor.nome]
-			if (player and player[attr]) then spells[attr][actor.nome] = actor.spells._ActorTable end
+			if (player and player[attr] and (actor.grupo or not spells[attr][actor.nome])) then
+				spells[attr][actor.nome] = actor.spells._ActorTable
+			end
 		end
 	end
-	for name, p in pairs(detail.players) do
+	return {out = out, spells = spells, factor = factor}
+end
+
+local function packDetail(combat, dict, nameOf, job)
+	local detail = combat.detail
+	if (not detail or not next(detail.players)) then return nil end
+	local state = (job and job.detail) or startDetail(combat, detail)
+	if (job) then job.detail = state end
+	local out, spells, factor = state.out, state.spells, state.factor
+	for name, p in next, detail.players, state.lastPlayer do
+		Detail.preparePlayer(detail, p)
 		local entries = {}
 		for effect, spans in pairs(p.effects or {}) do
-			entries[#entries + 1] = place(dict, effect) .. " " .. table.concat(spans, " ")
+			entries[#entries + 1] = effectPlace(dict, effect) .. " " .. table.concat(spans, " ")
 		end
 		local rage = {}
 		for index, value in pairs(Detail.foldRage(p.rage, factor) or {}) do
 			rage[#rage + 1] = index .. " " .. value
 		end
 		out.p[#out.p + 1] = cut(table.concat({place(dict, name),
-			packPlayerSeries(p[1], factor, out.l, spells[1][name], nameOf, dict) or "",
-			packPlayerSeries(p[2], factor, out.l, spells[2][name], nameOf, dict) or "",
+			packPlayerSeries(p[1], factor, out.l, spells[1][name], nameOf, dict, job) or "",
+			packPlayerSeries(p[2], factor, out.l, spells[2][name], nameOf, dict, job) or "",
 			table.concat(entries, "|"), table.concat(rage, " "),
 			(p.coverage and packCoverage(p.coverage[1], dict)) or "",
 			(p.coverage and packCoverage(p.coverage[2], dict)) or "",
 			p.tags and p.tags.total or "",
 			(p.tags and pairsText(p.tags.counts, dict)) or ""}, ";"):gsub(";+$", ""))
+		if (job) then
+			job.left, state.lastPlayer = job.left - 1, name
+			if (job.left <= 0) then return nil end
+		end
 	end
 	return out
 end
 
-local function unpackDetail(packed, names)
+local function unpackDetail(packed, names, effects)
 	if (type(packed) ~= "table" or type(packed.s) ~= "number" or packed.s < 1) then return nil end
 	local detail = {step = packed.s, last = packed.l or 0, players = {}}
 	for _, row in ipairs(packed.p or {}) do
@@ -855,7 +917,7 @@ local function unpackDetail(packed, names)
 			local p = Detail.player(detail, name)
 			p[1], p[2] = unpackPlayerSeries(fields[2], names), unpackPlayerSeries(fields[3], names)
 			if ((fields[6] or "") ~= "" or (fields[7] or "") ~= "") then
-				p.coverage = {unpackCoverage(fields[6], names), unpackCoverage(fields[7], names)}
+				p.coverage = {unpackCoverage(fields[6], names, effects), unpackCoverage(fields[7], names, effects)}
 			end
 			local tagged = tonumber(fields[8])
 			if (tagged) then p.tags = {total = tagged, counts = readPairs(fields[9] or "", names, {})} end
@@ -865,7 +927,7 @@ local function unpackDetail(packed, names)
 				for i = 1, split(fields[4], "|", entries) do
 					local values = {}
 					local count = numbers(entries[i], values)
-					local effect = names[values[1]]
+					local effect = effects[values[1]] or names[values[1]]
 					if (effect and count >= 3) then
 						table.remove(values, 1)
 						p.effects[effect] = values
@@ -903,29 +965,8 @@ local lastStats = {packed = 0, reused = 0}
 function MDM.PackCombatStats() return lastStats.packed, lastStats.reused end
 function MDM.ClearPackCombatStats() lastStats.packed, lastStats.reused = nil, nil end
 
--- combat -> plain data table (config-safe). spellNameOf(id) resolves a spell's display name for
--- packing (Init passes its cached engine resolver); optional — headless keys are already plain.
--- reuse: keep what this call packs and reuse it next time for the actors untouched since (the
--- overall; a fight is packed once).
---   {v = 3, r = the fight's numbers (COMBAT_ROW), contra, isBoss,
---    we = the wall clock at a fight's end, mn / ml = what an overall is made of (all three optional),
---    N / NX = the names, g1 / g2 = graph series, bu / bi = buff uptime and icons,
---    c = {[container] = {actor, ...}}}
-function MDM.PackCombat(combat, spellNameOf, reuse)
-	if (not combat) then return nil end
-	local cache, dirty = nil, nil
-	if (reuse) then
-		cache = packCache[combat]
-		dirty = cache and combat._packDirty or nil
-		if (not (cache and dirty)) then
-			-- the first pack of this combat (or the record of changes was lost): everything fresh, kept
-			cache = {dict = newDict(), byActor = setmetatable({}, {__mode = "k"})}
-			packCache[combat] = cache
-			dirty = nil
-		end
-	end
-	local dict, icons = cache and cache.dict or newDict(), {}
-	lastStats.packed, lastStats.reused = 0, 0
+local function packHeader(combat, dict)
+	local icons = {}
 	-- the graph is folded on a copy: the live fight keeps its per-second buckets
 	local timeline, step = MDM.FoldTimeline(combat.timeline, combat.timelineStep or 1, PACK_GRAPH_BUCKETS)
 	local totals = combat.totals or {}
@@ -944,13 +985,60 @@ function MDM.PackCombat(combat, spellNameOf, reuse)
 		g1 = timeline and cut(seriesText(timeline[1])) or nil,
 		g2 = timeline and cut(seriesText(timeline[2])) or nil,
 		bu = packBuffUptime(combat.buff_uptime, dict, icons),
-		pd = packDetail(combat, dict, spellNameOf),
 		c = {},
 	}
 	if (next(icons) ~= nil) then packed.bi = icons end
-	for attr = 1, 4 do
-		local actors = {}
-		for i, a in ipairs(combat[attr]._ActorTable) do
+	return packed
+end
+
+-- A closed fight can be prepared over several quiet callbacks. Count its
+-- player graph rows and actors, finishing the current player before pausing.
+-- The overall and direct callers still pack synchronously. A job belongs to
+-- one settled fight and shares its dictionary between slices.
+local PACK_SLICE = 20
+-- A regular call returns plain config data. For incremental packing pass an
+-- empty job on the first call and the same job until the result is non-nil.
+-- Only synchronous overall writes use reuse to cache unchanged actors.
+function MDM.PackCombat(combat, spellNameOf, reuse, job)
+	if (not combat) then return nil end
+	-- A delayed call may have finished the work before the write tick. Reuse
+	-- the result (including its counters for /mdm perf) on that tick or a retry.
+	if (job and job.done) then
+		lastStats.packed, lastStats.reused = job.count, 0
+		return job.packed
+	end
+	local cache, dirty = nil, nil
+	if (reuse) then
+		cache = packCache[combat]
+		dirty = cache and combat._packDirty or nil
+		if (not (cache and dirty)) then
+			-- the first pack of this combat (or the record of changes was lost): everything fresh, kept
+			cache = {dict = newDict(), byActor = setmetatable({}, {__mode = "k"})}
+			packCache[combat] = cache
+			dirty = nil
+		end
+	end
+	local dict = (job and job.dict) or (cache and cache.dict) or newDict()
+	local packed = (job and job.packed) or packHeader(combat, dict)
+	lastStats.packed, lastStats.reused = (job and job.count) or 0, 0
+	if (job) then job.dict, job.packed, job.left = dict, packed, PACK_SLICE end
+	if (not job or not job.attr) then
+		packed.pd = packDetail(combat, dict, spellNameOf, job)
+		if (job and job.left <= 0) then return nil end
+	end
+	for attr = (job and job.attr) or 1, 4 do
+		local actors = packed.c[attr] or {}
+		local source = combat[attr]._ActorTable
+		for i = #actors + 1, #source do
+			if (job) then
+				if (job.left <= 0) then
+					if (#actors > 0) then packed.c[attr] = actors end
+					job.attr, job.count = attr, lastStats.packed
+					return nil
+				end
+				job.left = job.left - 1
+			end
+			local a = source[i]
 			local pa = nil
 			if (cache and dirty and not dirty[a]) then pa = cache.byActor[a] end
 			if (pa == nil) then
@@ -965,6 +1053,7 @@ function MDM.PackCombat(combat, spellNameOf, reuse)
 		if (#actors > 0) then packed.c[attr] = actors end
 	end
 	packDict(packed, dict)
+	if (job) then job.done, job.count = true, lastStats.packed end
 	if (cache) then combat._packDirty = {} end   -- from here on the merge records what it touches
 	return packed
 end
@@ -996,8 +1085,11 @@ function MDM.RestoreRows(packed)
 		combat.timeline = {readSeries(glue(packed.g1)), readSeries(glue(packed.g2))}
 		combat.timelineGroupOnly = hd.timelineGroupOnly == 1 or nil
 	end
-	if (type(packed.bu) == "table") then combat.buff_uptime = unpackBuffUptime(packed.bu, names, packed.bi) end
-	combat.detail = unpackDetail(packed.pd, names)
+	local effects = unpackEffects(packed, names)
+	if (type(packed.bu) == "table") then
+		combat.buff_uptime, combat._savedBuffKeys = unpackBuffUptime(packed.bu, names, packed.bi, effects)
+	end
+	combat.detail = unpackDetail(packed.pd, names, effects)
 	for attr = 1, 4 do
 		for _, entry in ipairs(packed.c[attr] or {}) do unpackActor(combat[attr], entry, attr, names) end
 	end

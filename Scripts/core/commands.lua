@@ -41,7 +41,11 @@ local function perfCommand(what)
 		perfOut(string.format("size: %d bytes in %d sections [%s]", total, #parts, table.concat(parts, ", ")))
 		return
 	end
+	local wasOn = Perf.on
 	if (what == "on") then Perf.on = true elseif (what == "off") then Perf.on = false else Perf.on = not Perf.on end
+	if (MDM.parser and wasOn ~= Perf.on) then
+		MDM.parser.traffic = Perf.on and {hits = 0, peak = 0, shares = 0} or nil
+	end
 	perfOut(Perf.on and "on: every fight's end prints its cost" or "off")
 end
 

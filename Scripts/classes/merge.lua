@@ -102,7 +102,6 @@ end
 local function mergeDamageActor(dest, src, nameOf)
 	dest.total = dest.total + src.total
 	dest.total_without_pet = dest.total_without_pet + src.total_without_pet
-	dest.damage_taken = dest.damage_taken + src.damage_taken
 	dest.totalabsorbed = (dest.totalabsorbed or 0) + (src.totalabsorbed or 0)   -- the Shields mode
 	for t, v in pairs(src.targets) do dest.targets[t] = (dest.targets[t] or 0) + v end
 	-- (damage_from — who hit this actor — is likewise written by the parser and read by nobody)
@@ -155,18 +154,12 @@ local function mergeHealActor(dest, src, nameOf)
 	dest.total = dest.total + src.total
 	dest.totalover = dest.totalover + src.totalover
 	dest.totalabsorb = dest.totalabsorb + src.totalabsorb
-	dest.healing_taken = dest.healing_taken + src.healing_taken
 	for t, v in pairs(src.targets) do dest.targets[t] = (dest.targets[t] or 0) + v end
 	mergeSpells(dest, src, true, nameOf)
 end
 
--- Does this actor carry a REAL quantity? Every numeric actor field is seeded with a tiny
--- GetOrderNumber fraction so equal totals keep a deterministic order (class_damage/class_heal),
--- which made the old `total > 0` gate true for literally every actor the engine ever created: the
--- overall segment grew a row per mob ever seen, and each merge folded another seed into its total.
--- Headless the seed is stubbed to 0, which is exactly why the tests saw the gate "working".
--- Ask for a real amount instead, on the >= 1 floor the meter rows already use — and ask across all
--- the fields a row can be built from, so an actor that only TOOK damage still reaches the overall.
+-- Old saves may still contain fractional ordering seeds. An actual spell
+-- application counts even with zero totals (miss, dodge, full mitigation).
 local function hasAmount(...)
 	for i = 1, select("#", ...) do
 		local v = select(i, ...)
@@ -267,14 +260,12 @@ local function pruneEnemies(container, weigh, gone)
 		drop[strangers[i]] = true
 		if (strangers[i].nome) then gone[strangers[i].nome] = true end
 	end
-	local kept, index = {}, {}
+	container._ActorTable, container._NameIndexTable, container._outside = {}, {}, nil
 	for _, a in ipairs(actors) do
 		if (not drop[a]) then
-			kept[#kept + 1] = a
-			index[a.serial or a.nome] = #kept
+			container:AppendActor(a)
 		end
 	end
-	container._ActorTable, container._NameIndexTable = kept, index
 end
 -- ...and the dropped names leave the per-name maps of everyone who stays: a player's targets, who
 -- hit them, each spell's targets. Those maps are the same unbounded list seen from the other side —
@@ -306,6 +297,50 @@ local function healWeight(a)
 	return math.max(a.total or 0, a.totalover or 0, a.totalabsorb or 0, a.healing_taken or 0)
 end
 
+-- A saved number and its newly available BuffId are the same effect.
+-- Reattach anonymous slots only for an unambiguous match on both sides.
+local function rebindSavedBuffs(dest, source, slots)
+	local matches = {}
+	for key, b in pairs(source) do
+		if (type(key) == "userdata" and not dest[key]) then
+			local lookup = MDM.FightDetail.effectNumber(key) or b.name
+			if (slots[lookup]) then matches[lookup] = matches[lookup] == nil and key or false end
+		end
+	end
+	for lookup, key in pairs(matches) do
+		local old = slots[lookup]
+		if (key) then dest[key], dest[old] = dest[old], nil end
+		slots[lookup] = nil
+	end
+end
+
+-- Incoming remains on the primary row, even when this fight contributed
+-- outside abilities. A promotion can move it off an already packed actor.
+local function mergeRow(overall, attr, src, field)
+	local container = overall[attr]
+	local old = container:GetActor(src.nome)
+	-- A victim-only outsider needs no extra source when the group
+	-- already has a row for that name.
+	if (old and old.grupo and not src.grupo and src.total == 0 and not next(src.spells._ActorTable)) then
+		old[field] = old[field] + src[field]
+		return old
+	end
+	local dest = container:GetOrCreateActor(nil, src.nome, src.flag_original, true, src.grupo or false)
+	local primary = container:GetActor(src.nome)
+	if (old and old ~= dest) then touched(overall, old) end
+	primary[field] = primary[field] + src[field]
+	return dest
+end
+
+-- Also used for a single late source whose target was already merged.
+function MDM.combatClass:MergeSource(attr, src, nameOf)
+	local dest = mergeRow(self, attr, src, attr == 1 and "damage_taken" or "healing_taken")
+	if (src.grupo or not dest.grupo) then dest.classe = src.classe end
+	if (attr == 1) then mergeDamageActor(dest, src, nameOf)
+	else mergeHealActor(dest, src, nameOf) end
+	touched(self, dest)
+end
+
 -- merge a finished `source` combat into this (overall/cumulative) combat.
 -- Overall actors are keyed by NAME (the Details! actor identity): serials are
 -- session-scoped (and absent on segments restored from config), names are not.
@@ -314,21 +349,13 @@ end
 function MDM.combatClass:Merge(source, nameOf)
 	for _, srcActor in ipairs(source[1]._ActorTable) do   -- damage
 		-- (valor_given: a support whose only mark on the fight is what its buff gave the others)
-		if (hasAmount(srcActor.total, srcActor.damage_taken, srcActor.friendlyfire_total, srcActor.totalabsorbed, srcActor.valor_given)) then
-			local destActor = self[1]:GetOrCreateActor(nil, srcActor.nome, srcActor.flag_original, true)
-			destActor.grupo = destActor.grupo or srcActor.grupo
-			destActor.classe = srcActor.classe
-			mergeDamageActor(destActor, srcActor, nameOf)
-			touched(self, destActor)
+		if (next(srcActor.spells._ActorTable) or hasAmount(srcActor.total, srcActor.damage_taken, srcActor.friendlyfire_total, srcActor.totalabsorbed, srcActor.valor_given)) then
+			self:MergeSource(1, srcActor, nameOf)
 		end
 	end
 	for _, srcActor in ipairs(source[2]._ActorTable) do   -- heal
-		if (hasAmount(srcActor.total, srcActor.totalover, srcActor.totalabsorb, srcActor.healing_taken)) then
-			local destActor = self[2]:GetOrCreateActor(nil, srcActor.nome, srcActor.flag_original, true)
-			destActor.grupo = destActor.grupo or srcActor.grupo
-			destActor.classe = srcActor.classe
-			mergeHealActor(destActor, srcActor, nameOf)
-			touched(self, destActor)
+		if (next(srcActor.spells._ActorTable) or hasAmount(srcActor.total, srcActor.totalover, srcActor.totalabsorb, srcActor.healing_taken)) then
+			self:MergeSource(2, srcActor, nameOf)
 		end
 	end
 	for _, srcActor in ipairs(source[4]._ActorTable) do   -- misc (deaths)
@@ -367,16 +394,22 @@ function MDM.combatClass:Merge(source, nameOf)
 		-- (folded to its ceiling by TrimOverall below: FoldTimeline halves until it fits)
 	end
 
-	-- buff uptime is keyed [unitName][buffName] = {ms, count}; summing both keeps the Buffs tab's
+	-- Buff uptime uses a resource key (a name in older fights). Summing both keeps the Buffs tab's
 	-- percentage honest against the summed fight time below
 	if (source.buff_uptime) then
 		self.buff_uptime = self.buff_uptime or {}
 		for unitName, byBuff in pairs(source.buff_uptime) do
 			local d = self.buff_uptime[unitName]
 			if (not d) then d = {}; self.buff_uptime[unitName] = d end
-			for buffName, b in pairs(byBuff) do
-				local e = d[buffName]
-				if (not e) then e = {ms = 0, count = 0}; d[buffName] = e end
+			local slots = self._savedBuffKeys and self._savedBuffKeys[unitName]
+			if (slots) then
+				rebindSavedBuffs(d, byBuff, slots)
+				if (not next(slots)) then self._savedBuffKeys[unitName] = nil end
+			end
+			for key, b in pairs(byBuff) do
+				local e = d[key]
+				if (not e) then e = {ms = 0, count = 0}; d[key] = e end
+				e.name = b.name or e.name
 				e.ms = e.ms + (b.ms or 0)
 				e.count = e.count + (b.count or 0)
 				e.icon = e.icon or b.icon

@@ -12,7 +12,7 @@ local function count(name) calls[name] = (calls[name] or 0) + 1 end
 local function ws(s) return {ws = s} end
 _G.userMods = {
 	ToWString = function(s) return ws(s) end,
-	FromWString = function(w) if (type(w) == "table") then return w.ws end return w end,
+	FromWString = function(w) count("FromWString"); if (type(w) == "table") then return w.ws end return w end,
 }
 _G.apitype = function(v) return (type(v) == "table") and v.kind or nil end
 local function id(kind, name) return {kind = kind, name = name} end
@@ -187,8 +187,20 @@ eq("another instance of the same resource: nothing asked", asked("GetBuffInfo") 
 eq("no resource id on the event: GetBuffInfo's buffId is the key", select(2, R.buffInfoOf(7002, nil)), "Steady hands")
 eq("the ids a unit carries", #(R.buffIdsOf(2) or {}), 2)
 eq("a unit gone: cannot read", R.buffIdsOf(99), nil)
-local standing = R.standingBuffsOf(2)
+asked("GetBuffInfo"); asked("FromWString")
+local names = {}
+local standing = R.standingBuffsOf(2, nil, nil, names)
 eq("what a unit already carries, named", standing and standing[1].name, "Steady")
+eq("standing effect instance", standing[1].key, 7001)
+eq("standing effect resource", standing[1].resourceId, 900)
+eq("each standing instance read once", asked("GetBuffInfo"), 2)
+eq("one name conversion for both instances", asked("FromWString"), 1)
+asked("GetBuffs")
+local delta = R.standingBuffsOf(2, {7001, 7002}, {[7001] = standing[1]}, names)
+eq("scan reuses a list already read", asked("GetBuffs"), 0)
+eq("one read for one missing instance", asked("GetBuffInfo"), 1)
+eq("an existing resource needs no conversion", asked("FromWString"), 0)
+eq("only the new instance returned", #delta == 1 and delta[1].key, 7002)
 eq("...with the caster the instance names", standing and standing[1].caster, 2)
 eq("a caster from the instance", R.buffCasterOf(7001), 2)
 eq("no caster on the instance: GetBuffProducer answers", R.buffCasterOf(7002), 3)

@@ -33,6 +33,48 @@ local STAT_COLOR = {0.45, 0.5, 0.6}
 local BUFF_COLOR = {0.55, 0.4, 0.75}
 local DEATH_BUFF_ROWS = 10
 
+-- Qualify names across the whole fight, even when the other resource
+-- is hidden or falls outside the selected graph interval.
+local function distinguishEffects(entries, buffs)
+	local seen = {}
+	for key, row in pairs(buffs or entries) do
+		local name = row.name or key
+		seen[name] = (seen[name] or 0) + 1
+	end
+	for _, row in ipairs(entries) do
+		if ((seen[row.name] or 0) > 1) then
+			local id = MDM.FightDetail.effectNumber(row._effect)
+			if (id) then row.name = row.name .. " [" .. id .. "]" end
+		end
+	end
+end
+
+local function addEffectOptions(entries, selected, tracked)
+	for i, entry in ipairs(entries) do
+		local key, name = entry._effect, entry._effectName
+		if (key == selected) then
+			local trackKey = (not tracked[key] and tracked[name]) and name or key
+			table.insert(entries, i + 1, {value = 0, name = L.BUFF_HIDE, right = "",
+				_effect = key, _effectName = name, _effectKind = "hidden"})
+			table.insert(entries, i + 2, {value = 0, name = tracked[trackKey] and L.BUFF_UNTRACK or L.BUFF_TRACK,
+				right = "", _effect = trackKey, _effectName = name, _effectKind = "tracked"})
+			return
+		end
+	end
+end
+
+local function hiddenRows(hidden)
+	local entries = {}
+	for key, label in pairs(hidden) do
+		local name = type(label) == "string" and label or key
+		entries[#entries + 1] = {value = 0, name = name, right = L.BUFF_RESTORE, _effect = key}
+	end
+	distinguishEffects(entries)
+	table.sort(entries, function(a, b) return a.name < b.name end)
+	if (#entries == 0) then entries[1] = {value = 0, name = L.BUFF_EXCLUSIONS_EMPTY, right = ""} end
+	return entries
+end
+
 -- A death recap as display rows, newest first. Consecutive events that are the same thing — same
 -- kind, spell, source, in the same second before the death — fold into one "xN" row (a DoT's ticks,
 -- a flurry of autoattacks), keeping the sum and the health after the LAST of them.
@@ -157,6 +199,10 @@ function MDM.CreateBreakdownWindow(DF, parent, opts)
 
 	local win = MDM.CreateBarList(DF, parent, opts)
 	local effects = opts.effects or {hidden = {}, tracked = {}}
+	local function actorBuffs(combat, name)
+		local byUnit = combat and combat.buff_uptime
+		return (opts.buffUptime and opts.buffUptime(combat, name)) or (byUnit and byUnit[name])
+	end
 	-- string spell keys ARE the display name (id-less abilities are keyed by name)
 	win._spellName = opts.spellName or function(id)
 		if (type(id) == "string") then return MDM.SpellKeyName(id) end
@@ -364,6 +410,7 @@ function MDM.CreateBreakdownWindow(DF, parent, opts)
 
 	function win:SetActor(actor)
 		if (actor ~= self.actor) then
+			self._drawnGraph = nil
 			self._deathPin, self._graphRange, self._graphSecond, self._effectOptions = nil, nil, nil, nil
 		end
 		self.actor = actor
@@ -372,11 +419,21 @@ function MDM.CreateBreakdownWindow(DF, parent, opts)
 		if (combat ~= self.combat) then self._deathPin, self._graphRange, self._graphSecond = nil, nil, nil end
 		self.combat = combat
 	end
-	function win:SetBreakdownMode(mode)
+	function win:SetBreakdownMode(mode, temporary)
+		self._drawnGraph = nil
 		self._graphRange, self._graphSecond, self._effectOptions = nil, nil, nil
 		self.bmode = (mode == "targets" or mode == "death" or mode == "taken" or mode == "ff"
 			or mode == "graph" or mode == "buffs" or mode == "spelltargets" or mode == "takenspells") and mode or "spells"
+		if (not temporary and self._tabs[self.bmode]) then self._lastTab = self.bmode end
 		self:_updateTabs()
+	end
+
+	-- Opening a regular meter row returns to the chosen tab. A special mode or
+	-- drill-down belongs to the row that opened it, even for the same actor.
+	function win:SetActorView(actor)
+		self:SetActor(actor)
+		self.tattr, self._takenSource, self._spellDetail, self._deathPin, self._showHidden = nil, nil, nil, nil, nil
+		self:SetBreakdownMode(self._lastTab or "spells")
 	end
 
 	-- drill-down (the Details! 3rd level): click a spell row in the Spells view to see that
@@ -391,10 +448,10 @@ function MDM.CreateBreakdownWindow(DF, parent, opts)
 	win._petOpen = {}
 	function win:OnRowClick(entry)
 		if (self.bmode == "buffs" and entry and entry._effect and opts.toggleEffect) then
-			local name = entry._effect
+			local key = entry._effect
 			local kind = entry._effectKind or (self._showHidden and "hidden")
-			if (kind) then opts.toggleEffect(kind, name); self._effectOptions = nil
-			else self._effectOptions = (self._effectOptions ~= name) and name or nil end
+			if (kind) then opts.toggleEffect(kind, key, entry._effectName); self._effectOptions = nil
+			else self._effectOptions = (self._effectOptions ~= key) and key or nil end
 			self:Refresh()
 		elseif (self.bmode == "spells" and entry and entry._petHeader ~= nil) then
 			self._petOpen[entry._petHeader] = not self._petOpen[entry._petHeader] or nil
@@ -414,7 +471,7 @@ function MDM.CreateBreakdownWindow(DF, parent, opts)
 	function win:SetDeathRecap(actor, index)
 		self:SetActor(actor)
 		self._deathPin = index
-		self:SetBreakdownMode("death")
+		self:SetBreakdownMode("death", true)
 	end
 	-- "who hit/healed this actor, by spell" (Details! damage taken by spell) — the
 	-- damage-taken / healing-taken row click. tattr: 1 = damage container, 2 = heal.
@@ -477,17 +534,21 @@ function MDM.CreateBreakdownWindow(DF, parent, opts)
 		end
 		local active = MDM.FightDetail.effectsAt(player.effects, first, last)
 		if (opts.activeEffects) then opts.activeEffects(self.combat, actor.nome, first, last, active) end
-		local names = {}
-		for name in pairs(active) do if (not effects.hidden[name]) then names[#names + 1] = name end end
-		table.sort(names)
-		if (#names > 0) then
-			entries[#entries + 1] = {value = 0, name = L.TAB_BUFFS, right = "", color = BUFF_COLOR}
-			local buffs = self.combat.buff_uptime and self.combat.buff_uptime[actor.nome] or {}
-			for _, name in ipairs(names) do
-				local buf = buffs[name]
-				entries[#entries + 1] = {value = 0, name = name, right = "", color = BUFF_COLOR,
+		local rows = {}
+		local buffs = actorBuffs(self.combat, actor.nome) or {}
+		for key, live in pairs(active) do
+			local buf = type(live) == "table" and live or buffs[key]
+			local name = buf and buf.name or key
+			if (not effects.hidden[key] and not effects.hidden[name]) then
+				rows[#rows + 1] = {value = 0, name = name, _effect = key, right = "", color = BUFF_COLOR,
 					icon = buf and buf.icon, _tip = buf and {name = name, description = buf.desc}}
 			end
+		end
+		if (#rows > 0) then
+			distinguishEffects(rows, buffs)
+			table.sort(rows, function(x, y) return x.name < y.name end)
+			entries[#entries + 1] = {value = 0, name = L.TAB_BUFFS, right = "", color = BUFF_COLOR}
+			for _, row in ipairs(rows) do entries[#entries + 1] = row end
 		end
 		local from, to = a * detail.step, (b + 1) * detail.step - 1
 		entries[#entries + 1] = {value = 0, name = L.TAB_SPELLS, right = string.format(L.GRAPH_RANGE, seconds(from, to))}
@@ -504,7 +565,15 @@ function MDM.CreateBreakdownWindow(DF, parent, opts)
 	-- rendered four times a second for nothing.
 	function win:RefreshIfChanged(live)
 		local c = self.combat
-		if (not (live or c ~= self._drawnCombat or (c and c.rev) ~= self._drawnRev)) then return end
+		if (c == self._drawnCombat and (c and c.rev) == self._drawnRev) then
+			if (not live) then return end
+			-- A personal histogram uses event time. Open effects and the Buffs
+			-- tab still need the live clock, even without any new hit.
+			local graph = self._drawnGraph
+			local detail = c and c.detail
+			if (graph and detail and detail._graph == graph and graph.step == detail.step
+				and graph.firstDirty > detail.last) then return end
+		end
 		self:Refresh()
 	end
 
@@ -606,6 +675,7 @@ function MDM.CreateBreakdownWindow(DF, parent, opts)
 		local attr = isHeal and 2 or 1
 		local detail = self.combat and self.combat.detail
 		local player = detail and detail.players[actor.nome]
+		if (player and not self._groupGraph) then MDM.FightDetail.preparePlayer(detail, player) end
 		local series = player and (player[attr] or {})
 		local playerGraph = series and not self._groupGraph
 		local groupCaption = self.combat and self.combat.timelineGroupOnly and L.GRAPH_GROUP or L.GRAPH_FIGHT_SUMMARY
@@ -632,12 +702,12 @@ function MDM.CreateBreakdownWindow(DF, parent, opts)
 		local cols, colMax, total, deaths = {}, 0, 0, {}
 		local function column(index) return math.min(count, math.floor(index * count / span) + 1) end
 		if (playerGraph) then
-			for _, bySecond in pairs(series) do
-				for sec, amount in pairs(bySecond) do
-					local i = column(sec)
-					cols[i] = (cols[i] or 0) + amount
-					total = total + amount
-				end
+			local graph = MDM.FightDetail.graphTotals(detail, series)
+			self._drawnGraph = graph
+			local prefix = graph.prefix
+			total = prefix[span]
+			for i = 1, count do
+				cols[i] = prefix[columnStart(i + 1, span, count)] - prefix[columnStart(i, span, count)]
 			end
 			local misc = miscActorOf(self.combat, actor)
 			for _, d in ipairs(misc and misc.deathLog or {}) do
@@ -666,12 +736,6 @@ function MDM.CreateBreakdownWindow(DF, parent, opts)
 
 	-- the Buffs tab: the actor's buff uptime over the fight
 	function win:_drawBuffs(actor)
-		local entries = {}
-		-- buff uptime (Details!): the actor's buffs as % of the fight, from the
-		-- combat-level table the parser fills via personal buff events
-		local ct = (self.combat and self.combat.GetCombatTime) and self.combat:GetCombatTime() or 0
-		local byUnit = self.combat and self.combat.buff_uptime
-		local buffs = (opts.buffUptime and opts.buffUptime(self.combat, actor.nome)) or (byUnit and byUnit[actor.nome])
 		self._context:SetSize(102, 18)
 		self._context:SetPoint("topleft", self.panel, "topleft", contextX, -24)
 		if (opts.toggleEffect) then
@@ -679,45 +743,35 @@ function MDM.CreateBreakdownWindow(DF, parent, opts)
 			self._context:Show()
 		end
 		if (self._showHidden) then
-			for name in pairs(effects.hidden) do
-				entries[#entries + 1] = {value = 0, name = name, right = L.BUFF_RESTORE, _effect = name}
-			end
-			table.sort(entries, function(a, b) return a.name < b.name end)
-			if (#entries == 0) then entries[1] = {value = 0, name = L.BUFF_EXCLUSIONS_EMPTY, right = ""} end
 			self:SetHeaderText(L.BUFF_EXCLUSIONS)
-			self:Render(entries)
+			self:Render(hiddenRows(effects.hidden))
 			return
 		end
+		local entries = {}
+		local ct = (self.combat and self.combat.GetCombatTime) and self.combat:GetCombatTime() or 0
+		local buffs = actorBuffs(self.combat, actor.nome)
 		local detail = self.combat and self.combat.detail
 		local player = detail and detail.players[actor.nome]
 		local attr = actor.tipo == MDM.attributes.heal and 2 or 1
 		local coverage = player and player.coverage and player.coverage[attr]
-		for name, b in pairs(buffs or {}) do
-			if (not effects.hidden[name]) then
+		for key, b in pairs(buffs or {}) do
+			local name = b.name or key
+			if (not effects.hidden[key] and not effects.hidden[name]) then
 				local pct = ct > 0 and math.min(100, (b.ms or 0) / 1000 / ct * 100) or 0
 				local right = string.format("%.1f%% (%d)", pct, b.count or 0)
-				local counts = coverage and coverage[name]
+				local counts = coverage and coverage[key]
 				if (counts and counts.total > 0) then
 					local label = (attr == 2) and L.BUFF_HEAL_COVERAGE or L.BUFF_HIT_COVERAGE
 					right = right .. "  " .. string.format(label, counts.hits * 100 / counts.total)
 				end
-				entries[#entries + 1] = {value = b.ms or 0, name = name, _effect = name, right = right,
+				entries[#entries + 1] = {value = b.ms or 0, name = name, _effect = key, _effectName = name, right = right,
 					icon = b.icon, _tip = {name = name, description = b.desc}}
 			end
 		end
+		distinguishEffects(entries, buffs)
 		table.sort(entries, byValueDesc)
 		capRows(entries)
-		if (self._effectOptions) then
-			for i, entry in ipairs(entries) do
-				local name = self._effectOptions
-				if (entry._effect == name) then
-					table.insert(entries, i + 1, {value = 0, name = L.BUFF_HIDE, right = "", _effect = name, _effectKind = "hidden"})
-					table.insert(entries, i + 2, {value = 0, name = effects.tracked[name] and L.BUFF_UNTRACK or L.BUFF_TRACK,
-						right = "", _effect = name, _effectKind = "tracked"})
-					break
-				end
-			end
-		end
+		if (self._effectOptions) then addEffectOptions(entries, self._effectOptions, effects.tracked) end
 		if (#entries == 0) then entries[1] = {value = 1, name = L.BUFF_NONE, right = ""} end
 		if (player and attr == 1 and player[1]) then
 			local tags = player.tags
@@ -745,13 +799,12 @@ function MDM.CreateBreakdownWindow(DF, parent, opts)
 		-- the ATTACKERS (MDM.TakenFrom walks them): their spell tables carry
 		-- .targets[victimName]; friendly fire lives in the attacker's per-friend table instead.
 		local isHeal = (self.tattr == 2)
-		local takenTotal = isHeal and (actor.healing_taken or 0) or (actor.damage_taken or 0)
 		local modeName = isHeal and L.MODE_HEAL_TAKEN or L.MODE_DMG_TAKEN
-		local sources, spells = MDM.TakenFrom(self.combat, self.tattr or 1, actor.nome)
+		local sources, spells, takenTotal = MDM.TakenFrom(self.combat, self.tattr or 1, actor.nome)
 		if (self.bmode == "takenspells") then
 			local from, fromTotal = self._takenSource, 0
 			for _, src in ipairs(sources) do
-				if (src.name == from) then fromTotal = fromTotal + src.value end
+				if (src.name == from) then fromTotal = src.value; break end
 			end
 			for _, sp in ipairs(spells) do
 				if (sp.source == from) then
@@ -988,6 +1041,7 @@ function MDM.CreateBreakdownWindow(DF, parent, opts)
 	function win:Refresh()
 		local actor = self.actor
 		if (not actor) then return end
+		self._drawnGraph = nil
 		self._drawnCombat, self._drawnRev = self.combat, self.combat and self.combat.rev
 		local actorTotal = actor.total or 0
 		if (self.stripHandle and self.stripHandle.SetSize) then

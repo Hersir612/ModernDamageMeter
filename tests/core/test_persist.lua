@@ -25,7 +25,6 @@ dofile("Scripts/core/parser.lua")
 local Engine = dofile("tests/mock/engine_mock.lua")
 
 local MDM = _G.MDM
-MDM.GetOrderNumber = function() return 0 end
 local Parser = MDM.Parser
 
 local fails, checks = 0, 0
@@ -412,11 +411,18 @@ do
 	clearLog(cfg)
 	store:SaveFight(fight(500), 2)   -- the option was turned down to 2
 	eq("the fight's end is one section write, the dropped ones wait", #cfg.log, 1)
+	store = MDM.NewSegmentStore(cfg)
+	local reduced = store:Load(nil, {persistN = 2})
+	eq("restart before cleanup shows only the retained fights", totals(reduced), "500,400")
+	eq("restart schedules both excess slots", #store:PendingDrops(), 2)
+	eq("restart writes no sections", #cfg.log, 1)
 	eq("...one deletion per quiet tick", drain(store), 2)
 	eq("the dropped fights' sections are deleted", heldFights(cfg), 2)
 	eq("the newest two are left", totals(MDM.NewSegmentStore(cfg):Load(nil)), "500,400")
 	store:SaveFight(fight(600), 0)
-	drain(store)
+	store = MDM.NewSegmentStore(cfg)
+	eq("zero survives a restart before cleanup", store:Load(nil, {persistN = 0}):GetSegmentCount(), 0)
+	eq("both physical slots are still pending", drain(store), 2)
 	eq("cap 0 now: no fights kept", heldFights(cfg), 0)
 	for i = 1, 12 do store:SaveFight(fight(i), 99) end
 	drain(store)
@@ -516,14 +522,18 @@ do
 	local store = MDM.NewSegmentStore(cfg)
 	store:SaveFight(fight(100), 1)
 	reject = true
-	local ok, attempted = store:SaveFight(fight(200), 1)
+	local nextFight = fight(200)
+	local ok, attempted = store:SaveFight(nextFight, 1)
 	eq("replacement reports failure", ok, false)
 	eq("replacement attempted one write", attempted, true)
 	eq("the old slot stamp is still authoritative", store.seq, 1)
+	eq("a failed write does not stamp the selected fight", nextFight.seq, nil)
 	eq("the disk slot still contains the original", totals(MDM.NewSegmentStore(cfg):Load(nil)), "100")
 	reject = false
-	eq("replacement can be retried", store:SaveFight(fight(200), 1), true)
+	eq("replacement can be retried", store:SaveFight(nextFight, 1), true)
 	eq("retry advances by one stamp", cfg.sections.fight1.seq, 2)
+	eq("the live fight gets its committed stamp", nextFight.seq, 2)
+	eq("the restored fight has the same stamp", MDM.NewSegmentStore(cfg):Load(nil):GetSegment(1).seq, 2)
 	store:ResetFights()
 	reject = true
 	local name, saved = store:MigrateStep()
@@ -654,7 +664,7 @@ do
 	eq("past 2^31, in full", MDM.PackRow({a = 24529412345}, F), "24529412345")
 	eq("a fraction keeps three places", MDM.PackRow({a = 667.4567}, F), "667.457")
 	eq("...and no trailing zeros", MDM.PackRow({a = 12.5}, F), "12.5")
-	-- an actor's totals carry a tie-break seed far below 0.001 (class_damage): not worth digits
+	-- Very old records can contain ordering fractions.
 	eq("the tie-break seed is dropped", MDM.PackRow({a = 1000.0000013}, F), "1000")
 
 	local back = MDM.UnpackRow("1200 3 0 7", F, {a = 0, b = 0, c = 0, d = 0})
@@ -662,7 +672,7 @@ do
 	back = MDM.UnpackRow("5", F, {a = 0, b = 0, c = 0, d = 0})
 	eq("what the row leaves off stays the constructor's zero", back.d, 0)
 	back = MDM.UnpackRow("1000", F, {a = 0.0000013})
-	eq("the seed of a fresh record survives", back.a > 1000 and back.a < 1000.001, true)
+	eq("reading into an existing value is additive", back.a > 1000 and back.a < 1000.001, true)
 	eq("no row: nothing changes", MDM.UnpackRow(nil, F, {a = 4}).a, 4)
 
 	-- a row longer than the client can be trusted with is cut between numbers

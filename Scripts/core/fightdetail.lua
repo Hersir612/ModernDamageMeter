@@ -52,14 +52,9 @@ local function bucketAt(detail, second)
 	local index = floor(second / detail.step)
 	if (index >= MAX_BUCKETS) then
 		local factor = Detail.factor(index, MAX_BUCKETS)
-		for _, p in pairs(detail.players) do
-			for attr = 1, 2 do
-				if (p[attr]) then
-					for spell, amounts in pairs(p[attr]) do p[attr][spell] = Detail.foldAmounts(amounts, factor) end
-				end
-			end
-			p.rage = Detail.foldRage(p.rage, factor)
-		end
+		-- Change the clock immediately. Each spell folds its own closed buckets
+		-- when next used, so one hit never has to convert an entire raid.
+		detail._rows = detail._rows or {base = detail.step}
 		detail.step = detail.step * factor
 		detail.last = floor(detail.last / factor)
 		index = floor(index / factor)
@@ -68,27 +63,119 @@ local function bucketAt(detail, second)
 	return index
 end
 
+-- The old row is immutable. New events go into a fresh row at the new step,
+-- then transfer at most this many entries from its predecessor. If a second
+-- boundary passes before a transfer completes, follow the remaining cursor
+-- after the newer row. A long jump can skip several steps in a single pass.
+local FOLD_BATCH = 16
+local function alignRow(detail, series, key, limit, rage)
+	local rows, step = detail._rows, detail.step
+	local row = series[key]
+	local state = row and rows[row]
+	if (not state or state.step ~= step) then
+		state = {step = step, older = row, latest = rage and {}}
+		row = {}
+		series[key], rows[row] = row, state
+	end
+	while (state.older and limit > 0) do
+		local older = state.older
+		local previous = rows[older]
+		local factor = step / (previous and previous.step or rows.base)
+		while (limit > 0) do
+			local index, value = next(older, state.cursor)
+			if (index == nil) then
+				rows[older] = nil
+				state.older = previous and previous.older
+				state.cursor = previous and previous.cursor
+				break
+			end
+			state.cursor, limit = index, limit - 1
+			local to = floor(index / factor)
+			if (not rage) then
+				row[to] = (row[to] or 0) + value
+			else
+				-- Preserve sample time even if a partially folded row crosses
+				-- another boundary before its remaining samples arrive.
+				local at = previous and previous.latest[index] or index * rows.base
+				if (not state.latest[to] or at > state.latest[to]) then
+					row[to], state.latest[to] = value, at
+				end
+			end
+		end
+	end
+	return row, state
+end
+
+-- Only the inspected player needs all spells now. Packing calls this for
+-- one player at a time as part of its existing incremental save.
+function Detail.preparePlayer(detail, p)
+	if (not detail._rows or p._readyStep == detail.step) then return end
+	for attr = 1, 2 do
+		local series = p[attr]
+		if (series) then
+			for spell in pairs(series) do alignRow(detail, series, spell, math.huge) end
+		end
+	end
+	if (p.rage) then alignRow(detail, p, "rage", math.huge, true) end
+	p._readyStep = detail.step
+end
+
 function Detail.markTime(detail, second)
 	bucketAt(detail, second)
 end
 
 function Detail.record(detail, name, attr, second, spell, amount)
-	local index = (detail.step == 1) and second or floor(second / detail.step)
+	local index = second
+	if (detail.step ~= 1) then index = floor(second / detail.step) end
 	if (index >= MAX_BUCKETS) then index = bucketAt(detail, second)
 	elseif (index > detail.last) then detail.last = index end
 	local p = detail.players[name]
 	if (not p) then p = {}; detail.players[name] = p end
 	local series = p[attr]
 	if (not series) then series = {}; p[attr] = series end
-	local amounts = series[spell]
-	if (not amounts) then amounts = {}; series[spell] = amounts end
+	local amounts
+	if (detail._rows) then amounts = alignRow(detail, series, spell, FOLD_BATCH)
+	else
+		amounts = series[spell]
+		if (not amounts) then amounts = {}; series[spell] = amounts end
+	end
 	amounts[index] = (amounts[index] or 0) + amount
+	local graph = detail._graph
+	if (graph and graph.series == series and graph.step == detail.step) then
+		graph.sums[index] = (graph.sums[index] or 0) + amount
+		if (index < graph.firstDirty) then graph.firstDirty = index end
+	end
 	return p
+end
+
+-- Only the displayed series needs a cumulative total. A new hit normally
+-- changes just the last bucket. An earlier correction invalidates the suffix.
+-- Columns can then move with the fight's length without rescanning the spells.
+function Detail.graphTotals(detail, series)
+	local graph = detail._graph
+	if (not graph or graph.series ~= series or graph.step ~= detail.step) then
+		local sums = {}
+		for _, amounts in pairs(series) do
+			for index, value in pairs(amounts) do sums[index] = (sums[index] or 0) + value end
+		end
+		graph = {series = series, step = detail.step, sums = sums, prefix = {[0] = 0}, firstDirty = 0}
+		detail._graph = graph
+	end
+	local prefix = graph.prefix
+	for index = graph.firstDirty, detail.last do
+		prefix[index + 1] = prefix[index] + (graph.sums[index] or 0)
+	end
+	graph.firstDirty = detail.last + 1
+	return graph
 end
 
 function Detail.recordRage(detail, p, second, value)
 	local index = floor(second / detail.step)
-	if (not p.rage) then p.rage = {} end
+	if (detail._rows) then
+		local _, state = alignRow(detail, p, "rage", FOLD_BATCH, true)
+		if (state.latest[index] and state.latest[index] > second) then return end
+		state.latest[index] = second
+	elseif (not p.rage) then p.rage = {} end
 	p.rage[index] = value or -1
 end
 
@@ -193,16 +280,128 @@ function Detail.rageAt(series, first, last)
 	return lo, hi
 end
 
-function Detail.recordCoverage(p, attr, names, open)
+-- BuffId is a value-indexed ResourceId. Only settings, saved fights and
+-- duplicate UI labels need the integer form. Some resources have none.
+local resourceNumbers = {}
+function Detail.effectNumber(key)
+	if (type(key) == "number") then return key end
+	if (type(key) ~= "userdata") then return nil end
+	if (resourceNumbers[key] == nil) then resourceNumbers[key] = key:GetIntId() or false end
+	return resourceNumbers[key] or nil
+end
+
+local resources = {}
+function Detail.effectResource(id)
+	if (type(id) ~= "number" or id <= 0 or id > 2147483647 or id ~= floor(id)) then return nil end
+	if (resources[id]) then return resources[id] end
+	if (not common or not common.GetResourceFromIntId) then return id end
+	local resource = common.GetResourceFromIntId(id)
+	-- An unavailable resource still has an identity. Keep its number in the
+	-- archive and settings until the resource appears.
+	if (not resource or apitype(resource) ~= "BuffId") then return id end
+	resources[id] = resource
+	return resource
+end
+
+-- A saved number can be unresolved at login. Keep references only to
+-- selections that still need a live BuffId, including hidden-only ones.
+function Detail.watchEffectIds(effects)
+	local pending
+	for _, choices in pairs(effects) do
+		for key in pairs(choices) do
+			if (type(key) == "number") then
+				pending = pending or {}
+				local refs = pending[key] or {}
+				refs[#refs + 1] = choices
+				pending[key] = refs
+			end
+		end
+	end
+	Detail.pendingEffectIds = pending
+end
+
+function Detail.bindEffect(key)
+	if (type(key) ~= "userdata") then return end
+	local id = Detail.effectNumber(key)
+	local pending = Detail.pendingEffectIds
+	if (not pending or not id) then return end
+	local refs = pending[id]
+	if (not refs) then return end
+	resources[id], pending[id] = key, nil
+	if (not next(pending)) then Detail.pendingEffectIds = nil end
+	for _, choices in ipairs(refs) do
+		choices[key], choices[id] = choices[id], nil
+	end
+	return id
+end
+
+-- Discovery may happen after a player's last hit or heal. Give the
+-- resource the name's denominator immediately, even for an idle player.
+function Detail.discoverEffect(detail, group, name, key)
+	if (group[key]) then return end
+	group[key] = true
+	if (not detail) then return end
+	for _, player in pairs(detail.players) do
+		if (player.coverage) then
+			for _, coverage in pairs(player.coverage) do
+				local previous = coverage[name]
+				if (previous and not coverage[key]) then
+					coverage[key] = {name = name, hits = 0, total = previous.total}
+				end
+			end
+		end
+	end
+end
+
+-- Switching between individual IDs and a name in mid-fight keeps all
+-- earlier eligible hits, including misses before the resource first appeared.
+function Detail.updateCoverageSelection(detail, tracked, groups)
+	for _, player in pairs(detail.players) do
+		if (player.coverage) then
+			for _, coverage in pairs(player.coverage) do
+				if (groups) then
+					for key, count in pairs(coverage) do
+						local group = groups[count.name]
+						if (group and key ~= count.name) then Detail.discoverEffect(detail, group, count.name, key) end
+					end
+				end
+				for key, label in pairs(tracked) do
+					local previous = coverage[label]
+					if (previous and not coverage[key]) then
+						coverage[key] = {name = label, hits = 0, total = previous.total}
+					end
+				end
+			end
+		end
+	end
+end
+
+function Detail.recordCoverage(p, attr, tracked, active, groups)
 	if (not p.coverage) then p.coverage = {} end
 	local coverage = p.coverage[attr]
 	if (not coverage) then coverage = {}; p.coverage[attr] = coverage end
-	for name in pairs(names) do
-		local count = coverage[name]
-		if (not count) then count = {hits = 0, total = 0}; coverage[name] = count end
+	for key, label in pairs(tracked) do
+		local count = coverage[key]
+		if (not count) then
+			count = {hits = 0, total = 0, name = type(label) == "string" and label or nil}
+			coverage[key] = count
+		end
 		count.total = count.total + 1
-		for _, effect in pairs(open or {}) do
-			if (effect.name == name) then count.hits = count.hits + 1; break end
+		if (active and active[key]) then count.hits = count.hits + 1 end
+	end
+	if (not groups) then return end
+	for name, resourcesByName in pairs(groups) do
+		for key in pairs(resourcesByName) do
+			if (not tracked[key]) then
+				local count = coverage[key]
+				if (not count) then
+					-- Late discoveries also missed the hits before their first application.
+					count = {hits = 0, total = coverage[name].total - 1, name = name}
+					coverage[key] = count
+				end
+				count.total = count.total + 1
+				if (active and active[key]) then count.hits = count.hits + 1 end
+			end
 		end
 	end
 end
